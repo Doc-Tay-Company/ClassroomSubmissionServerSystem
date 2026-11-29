@@ -1,6 +1,6 @@
 # 1. Project structure and technology stack
 
-> Reconciled against the source tree on 2026-11-22. Current checkout footprint: 22 Python files under `app/` (including `__init__.py`), 14 frontend JavaScript files, 6 templates, and 27 test files (16 Python, 11 JavaScript). Counts are a snapshot, not a capacity/coverage guarantee. The [documentation index](../README.md) identifies current references and historical reports.
+> Source-checked on 2026-11-29. Current checkout footprint: 22 Python files under `app/` (including `__init__.py`), 14 frontend JavaScript files, 7 templates, and 30 test files (16 Python, 14 JavaScript). Counts are a snapshot, not a capacity/coverage guarantee. The [documentation index](../README.md) identifies current references and historical reports.
 
 ## Repository map
 
@@ -49,9 +49,9 @@ The repo has no Python dependency lockfile or declared `requires-python` floor/c
 
 ## Assets and test scope
 
-- Templates: 6 HTML files, including base/login/admin/student/practice/results views.
+- Templates: 7 HTML files, including base/login/admin/student/practice/results views.
 - Frontend scripts: 14 files under `static/js/`, including Question/Paper/Exam editors, Student Practice/code/results, monitoring, entry/fullscreen, and Practice lock modules.
-- Tests: 27 files under `tests/` (16 Python and 11 JavaScript), spanning routes, Paper/Exam distribution, Practice, completion, monitoring, runners, grading, and browser-script harnesses.
+- Tests: 30 files under `tests/` (16 Python and 14 JavaScript), spanning routes, Paper/Exam distribution, Practice, completion, monitoring, runners, grading, and browser-script harnesses.
 - These are inventory counts only. Existing handoff/planning docs provide background; source code is the authority for current behavior.
 
 ## Source anchors
@@ -172,13 +172,13 @@ The diagram uses `Handler` as the composition point and shows the code-grading r
 4. Handler sets the cookie (`HttpOnly`, `SameSite=Strict`, 12-hour max age; `Secure` only when TLS env vars are present).
 5. Authenticated requests call `_auth()` → `require_user()` → `get_session()`.
 
-### Exam distribution and submission
+### General Exam timing and ZIP submission
 
-1. Admin form/API route calls `exams.distribute_exams(mode, config)` and writes release/assignment state.
-2. Student calls `POST /api/student/start`; handler delegates to `exams.start_exam`.
-3. Student may fetch `/api/student/exam` only while the current assignment/release is active, started, and not expired.
-4. `POST /api/student/submit` parses multipart upload, then calls `submissions.accept_submission`.
-5. `validate_zip()` checks archive signature, entry count, total uncompressed bytes, CRC, and path safety. Accepted bytes are written to `submissions/`; metadata, assignment status, and audit are updated.
+1. Supported General Exam routes publish a Release; Teacher Start freezes official_started_at, official_deadline, and duration_minutes in exams.json.
+2. Student Start passes the Release deadline to exams.start_exam; the assignment stores actual started_at and effective ends_at. An authorized time adjustment changes only that Student's assignment deadline.
+3. Student may fetch /api/student/exam after Student Start while the effective deadline is open.
+4. POST /api/student/submit parses multipart upload, then calls submissions.accept_submission.
+5. validate_zip() checks archive signature, entry count, total uncompressed bytes, CRC, and path safety. Accepted bytes are immediately written to submissions/; submissions.json metadata is Release-associated. Configurable quota is per Student + Release. Force Submit, Teacher End, expiry or exhausted quota prevents further uploads.
 
 ### Code question and grading
 
@@ -278,12 +278,12 @@ The lock is local to one Python process. Atomic replacement protects an individu
 | `students.json`, `admins.json` | Mapping from student ID/admin username to account record and password hash. | Account identity referenced by sessions, assignments, submissions, audit. |
 | `sessions.json` | Mapping from hashed session token to role/user, expiration and request metadata. | References one account; student login revokes previous student sessions. |
 | `login_attempts.json` | Login throttling state by normalized account key. | Authentication subsystem only. |
-| `settings.json` | Singleton exam configuration/release state, participant list, distribution settings. | Current release ID matches assignments and code-exam release. |
-| `assignments.json` | Mapping from student ID to exam file, release, state and timestamps. | Student account; ties submission and release. |
+| `settings.json` | Legacy/global exam controls and current active Release pointer, participant and distribution settings. | Current release ID matches assignments and Code Exam release. |
+| `assignments.json` | Mapping from Student ID to file/Paper, Release, lifecycle state, `started_at`, effective `ends_at` and terminal markers. | Connects Student to its assigned Release snapshot and submissions. |
 | `submissions.json` | Mapping from student ID to array of submission metadata. | Metadata points to a file in `submissions/`; each attempt associates to release ID. |
 | `questions.json` | Mutable Question Bank records. | Source records and published status for new Paper composition. |
 | `papers.json` | Schema-v2 Paper metadata/current ordered question content and retained legacy versioned Paper records. | New releases snapshot questions in `code_exams.json`; legacy references resolve exact stored Paper version IDs. |
-| `exams.json` | Exam records and release configuration, Paper pool and per-student Paper assignment map (plus ZIP assignment map). | Assignments and release-scoped Code Exams. |
+| `exams.json` | General Exam records and Release allocation/configuration, including official timing, `student_started_at`, Paper and ZIP assignment maps. | Assignments and release-scoped Code Exam snapshots. |
 | `assignments.json` | Student exam assignment and lifecycle; Paper exams include `paper_id`, `paper_version_id`, `code_exam_id`. | Exact release/Paper version assigned to student. |
 | `code_exams.json` | Legacy question snapshots or Paper reference (`paper_ref`) and exam settings. | Release ID, Paper version, student results. |
 | `code_submissions.json` | Per-student final code submissions and grade/result details; Paper submissions retain Paper/version/question snapshot references. | Code exam, release, question, student identity. |
@@ -300,7 +300,7 @@ This describes code-level keys and relationships. Runtime data files may be user
 
 ### ZIP submission
 
-`multipart upload bytes → handler parser → extension and active assignment checks → ZIP structural/CRC/path checks → `submissions/<safe-id>_<timestamp>.<ext>` → metadata in `submissions.json` → assignment state in `assignments.json` → audit JSONL`
+`multipart upload bytes → handler parser → extension and active assignment checks → ZIP structural/CRC/path checks → generated safe ZIP payload filename under submissions/ → metadata in `submissions.json` → assignment state in `assignments.json` → audit JSONL`
 
 ### Code question execution
 

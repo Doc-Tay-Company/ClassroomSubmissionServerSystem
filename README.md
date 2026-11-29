@@ -1,10 +1,10 @@
 # Classroom Submission Server
 
-> **A lightweight, self-hosted Learning Management System (LMS) for exams — designed for classroom LAN use today, with a roadmap toward public web-server hosting.**
+> **A lightweight, self-hosted classroom exam system** for Teacher-managed ZIP/file exams, Code Exams, Practice and monitoring on a local network.
 
-Classroom Submission Server (CSS) works like a stripped-down LMS (think Google Classroom or Moodle) focused entirely on **exam delivery and submission collection**. What sets it apart is that **the Admin sees and controls everything in real time**: live student status, time-on-task, tab-switching alerts, per-student time adjustments, forced submissions, and instant broadcast notifications — all from a single dashboard that refreshes automatically.
+Classroom Submission Server (CSS) provides Teacher and Student web workflows for exam delivery, ZIP uploads, Paper-based Code Exams, Practice and results. Teacher Monitoring refreshes through HTTP polling; it is not server-pushed real time. Code Exam attempts use fullscreen and behavioral telemetry. ZIP exams support external-app work and retain heartbeat/deadline features without behavioral violation monitoring.
 
-Currently runs on a local area network (LAN) from the instructor's machine. The next milestone is a production-ready public web-server deployment.
+The current deployment model is a single server process on a trusted classroom LAN. Public internet deployment is an unfinished roadmap item.
 
 ---
 
@@ -38,8 +38,8 @@ CSS is a **focused exam-delivery LMS** built for instructors who need tight cont
 |---|---|
 | Distribute course materials | Distribute unique exam files per student (random / parity / custom rules) |
 | Accept assignment uploads | Validate ZIP archives (signature, CRC, path traversal) before saving |
-| Show student progress | **Live dashboard**: online status, time remaining, submission count — refreshed automatically |
-| Basic role separation | **Admin real-time controls**: adjust per-student time, force-submit, broadcast notifications, lock accounts |
+| Show student progress | Monitoring view: online status, time remaining and submission state — refreshed automatically by HTTP polling |
+| Basic role separation | Teacher controls include per-student time adjustment, Force Submit, notifications and account status |
 | Passive audit trail | **Active telemetry**: detects tab-switching, unfocused windows, and multiple open tabs |
 
 Everything runs as a **single Python process** using only the standard library plus [Jinja2](https://jinja.palletsprojects.com/) for HTML templating. No FastAPI, Pydantic, Uvicorn, Starlette, WebSockets, MySQL, or PostgreSQL required.
@@ -55,7 +55,7 @@ The project currently targets **LAN / classroom deployment**. The next milestone
 
 ### ✅ Current (v0.x — LAN)
 - Full exam workflow on a local network
-- Admin dashboard with real-time monitoring and controls
+- Admin dashboard with polling-based monitoring and exam controls
 - TLS support via environment variables
 - Offline-capable (no CDN, no internet required at runtime)
 
@@ -85,7 +85,7 @@ The project currently targets **LAN / classroom deployment**. The next milestone
 | HTML rendering | Jinja2 (only external runtime dep.) | Reuses existing templates; MarkupSafe ships a pure-Python fallback |
 | CSS | Tailwind CSS pre-built → local `app.css` | No CDN calls at runtime |
 | Icons | Font Awesome 4.7.0 (local files) | No external font loading at runtime |
-| Dashboard refresh | HTTP polling every 5 seconds | No WebSocket library needed |
+| Teacher Monitoring refresh | HTTP polling every 5 seconds | Browser requests the current snapshot; no WebSocket transport |
 | Data storage | JSON / JSONL files | Simple, human-readable, easy to back up *(SQLite planned — see Roadmap)* |
 | Passwords | `hashlib.scrypt` + per-user salt | Passwords are never stored in plain text |
 | Sessions | Random token in `HttpOnly` cookie; only SHA-256 hash stored server-side | Leaking the session file does not expose a usable bearer token |
@@ -99,20 +99,20 @@ The project currently targets **LAN / classroom deployment**. The next milestone
 - Login with student ID; date of birth is the initial password (not stored after creation).
 - Cannot see the exam file or its name before clicking **Start**.
 - Optionally enter an exam password before starting (if configured by admin).
-- Countdown timer displayed; `started_at` and `ends_at` are set by the **server clock** — changing the local machine clock has no effect.
+- Countdown is displayed from server state. Teacher Start establishes the Release-wide official deadline; Student Start records the Student's actual start and initializes assignment `ends_at` to that deadline. Changing the local machine clock does not authorize more time.
 - Submit a `.zip` file; the server validates the archive before saving.
-- Receives broadcast notifications from the admin in real time (polled every 5 s).
+- Receives targeted or broadcast notifications through Student status refresh; delivery is polling-based, not instant push.
 
-### Admin real-time monitoring & control
+### Admin Monitoring & control
 
-This is where CSS goes beyond a typical LMS. The admin dashboard gives live visibility and direct control over every student during an active exam:
+The admin dashboard polls for current student and exam state during an active release. It is not an instantaneous push channel:
 
 | Control | Description |
 |---|---|
 | **Live student list** | Online/offline status, last-seen timestamp, current IP, User-Agent |
 | **Exam progress** | Assigned exam file, start time, time remaining (per student) |
 | **Submission status** | Number of attempts, latest submission time and file hash |
-| **Tab / focus telemetry** | Flags when a student switches tabs, loses window focus, or opens multiple tabs |
+| **Code Exam monitoring** | Records supported focus/visibility/fullscreen events and approximate same-origin page signals for active Code Exam attempts; ZIP exams disable behavioral monitoring. |
 | **Per-student time adjustment** | Add or subtract minutes from an individual student's deadline without affecting others |
 | **Force-submit** | Mark a student's exam as submitted when they cannot submit themselves |
 | **Broadcast notifications** | Send a message to all students or specific students; appears on their screen within the next polling cycle |
@@ -130,12 +130,12 @@ This is where CSS goes beyond a typical LMS. The admin dashboard gives live visi
 - **`random`** — shuffles the exam pool; tries to give adjacent IP addresses different exams.
 - **`parity`** — assigns exam A or B based on whether the last digit of the student ID is odd or even.
 - **`custom`** — maps each last digit (0–9) to a specific exam file.
-- Distribution is a **locked, one-way action** per session — prevents re-distribution mid-exam.
+- The supported General Exam workflow creates a Release on publish and starts it separately. Editing/release updates are guarded by Student activity; running or ended releases are not editable drafts. ZIP/file distribution remains distinct from Common/Random Paper distribution.
 
 ### Automatic code grading and Exam Papers
 - The admin interface includes Question Bank, **Quản lý đề thi** for reusable Papers, Code Exam configuration, and code results.
-- Current Question/Paper/Exam terminology, Paper quantity/filter/random/Select All behavior, save-preview-publish lifecycle, verified API shapes, compatibility, and snapshot limits are documented in [`docs/EXAM_PAPER_GUIDE.md`](docs/EXAM_PAPER_GUIDE.md). Focused acceptance evidence and untested areas are in [`docs/ai/ACCEPTANCE_REPORT.md`](docs/ai/ACCEPTANCE_REPORT.md).
-- A Paper draft stores an ordered question list. Publishing captures an immutable version with the display and grading snapshot; teacher views show warnings when a source question is no longer published or has been deleted. Referenced Paper history is retained.
+- Current Question/Paper/Exam terminology, Paper quantity/filter/random/Select All behavior, save-preview-publish lifecycle, verified API shapes, compatibility, and snapshot limits are documented in [`docs/EXAM_PAPER_GUIDE.md`](docs/EXAM_PAPER_GUIDE.md). See the [documentation index](docs/README.md) for current references and historical reports.
+- A schema-v2 Paper has a stable ID and editable current revision. Published Save Changes preserves its published status; General Exam Releases keep their own frozen Code Exam snapshots, and Teacher views warn when a referenced Paper is unavailable.
 - Code Exam sessions select a Paper version using **COMMON** (one version for every eligible student) or **RANDOM** (server chooses one version per student from the configured pool). The release and student assignment retain the selected Paper/version references; students cannot choose from or see the alternative pool.
 - The student interface loads the assigned questions in order and retains the existing editor, pretest, submit, timer, and result behavior. Student responses omit hidden tests and expected values.
 - Existing question-based Code Exam records remain readable through the legacy path. ZIP distribution remains a separate workflow and its randomization does not randomize Code Exam Papers.
@@ -322,30 +322,27 @@ Lines starting with `#` and blank lines are ignored. Leading/trailing whitespace
 ## 11. Exam Workflow
 
 ```
-Admin sets up exam
+Teacher configures a General Exam (ZIP/file distribution or Code Exam/Paper)
        ↓
-Place exam files in de-thi/
+Publish creates a Release and its frozen allocation/snapshots
        ↓
-Admin configures settings (duration, submission policy, distribution mode)
+Teacher Start records the Release's official start and shared deadline
        ↓
-Admin clicks "Distribute" → server assigns an exam file to each student
+Student Start records that Student's actual start; ends_at begins at the shared deadline
        ↓
-Students log in → click "Start" → server records started_at and ends_at
+Student works in the assigned ZIP or Code Exam workflow
        ↓
-Students view their assigned exam and work on their submission
+ZIP upload is persisted immediately; Code Exam uses server checkpoints/submission and grading
        ↓
-Students upload a .zip file before the deadline
-       ↓
-Admin downloads submissions from the dashboard
-       ↓
-Admin clicks "End Exam" to close the session before starting a new one
+Teacher monitors the Release, downloads retained ZIP payloads, or views Code Exam results
 ```
 
 **Key rules:**
-- Exam distribution is a **one-way, locked action** — once distributed, the configuration cannot be changed and cannot be re-distributed without ending the current session.
-- The server clock governs all deadlines. Client-side countdowns are display only.
-- Students cannot open their exam file until they click **Start**.
-- Late submissions (after `ends_at`) are rejected by the server.
+- Teacher Start sets `official_started_at`, `official_deadline`, and `duration_minutes` in the Release. Student Start does not grant a fresh duration; `assignment.ends_at` is the effective deadline and may differ after an authorized individual time adjustment.
+- Server time and server-side eligibility checks govern deadlines. Browser countdowns are displays and periodically resynchronize.
+- Student access to an assigned exam requires Student Start. A Student who has not started by the official Release deadline cannot start later.
+- ZIP `once` allows one accepted upload; `configurable` allows up to `max_submissions` per Student + Release while eligible. `overwrite_previous` can delete older payload files while preserving metadata history. Force Submit/Teacher End terminate further ZIP submissions.
+- The Code Exam Completion sweep handles started attempts and grading; it does not fabricate attempts/submissions for Students who never started. ZIP uploads use their own quota and storage path, not the Code grader.
 
 ### Supported exam file types
 `.pdf`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`
@@ -422,13 +419,26 @@ From the project root:
 ```bat
 .venv\Scripts\python.exe -m compileall app run_server.py tests
 .venv\Scripts\python.exe -m unittest discover -s tests -v
+node tests/test_practice_lock.js
 ```
 
 **macOS / Linux:**
 ```bash
 ./.venv/bin/python -m compileall app run_server.py tests
 ./.venv/bin/python -m unittest discover -s tests -v
+node tests/test_practice_lock.js
 ```
+
+JavaScript regression files are standalone Node scripts; `package.json` defines CSS build scripts but no JavaScript test runner. To execute all JavaScript regression scripts from PowerShell:
+
+```powershell
+Get-ChildItem tests -Filter '*.js' | ForEach-Object {
+  node $_.FullName
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+```
+
+Node.js is needed for frontend regression tests and optional CSS rebuilding, not to run the application. For the authoritative reading order and technical references, see [`docs/README.md`](docs/README.md).
 
 After starting the server, visit `/health`. A healthy server responds with:
 ```json

@@ -10,6 +10,8 @@
 
 **Dữ liệu runtime:** Các file JSON trong `data/` chứa dữ liệu cục bộ và bị Git bỏ qua. Checkout mới giữ thư mục bằng `.gitkeep`; `initialize()` tự tạo các file JSON mặc định. Quy tắc ignore không xóa hoặc ghi đè các file hiện có.
 
+> **Phạm vi:** Đây là baseline đặc tả ban đầu và một số phần mô tả flow cũ. Mô tả triển khai hiện hành nằm trong [Project Context](docs/PROJECT_CONTEXT.md), [Architecture](docs/ARCHITECTURE.md), [Exam/Paper guide](docs/EXAM_PAPER_GUIDE.md) và [Code Exam API](docs/CODE_EXAM_API.md). Khi khác biệt, source hiện tại là bằng chứng thực thi.
+
 ## 1. Quyết định kiến trúc
 
 | Thành phần | Quyết định | Lý do |
@@ -134,7 +136,10 @@ Các chế độ trong mục này áp dụng cho file đề của ZIP Exam. Chú
 ### 4.4 Thời gian thi
 
 - `started_at` do server ghi khi nhận yêu cầu bắt đầu.
-- `ends_at = started_at + exam_duration_minutes`.
+- General Exam dùng `official_started_at`, `official_deadline`, và `duration_minutes` lưu theo Release. Teacher Start ghi một thời điểm server dùng chung cho Students trong Release.
+- Student Start độc lập ghi `assignment.started_at`; `assignment.ends_at` ban đầu bằng deadline Release, không phải Student Start cộng duration. Student vào muộn nhận phần thời gian còn lại và lần Start đầu tại/sau deadline bị từ chối.
+- Teacher-authorized time adjustment khi attempt còn active/chưa hết hạn chỉ đổi effective `assignment.ends_at` của Student đó; không đổi deadline gốc của Release. Teacher End vẫn chấm dứt Release sớm.
+- Countdown phía client chỉ để hiển thị và đồng bộ qua status API; backend kiểm tra deadline khi cho phép thao tác. Completion sweep xử lý Code attempt đã Start, không tạo attempt/submission/điểm cho Student chưa Start. Giới hạn đồng bộ/grading được ghi trong [Known Issues](docs/KNOWN_ISSUES.md).
 - Countdown phía client chỉ để hiển thị; endpoint xem đề và nộp bài đều kiểm tra đồng hồ server.
 - Khi hết giờ, server từ chối mở đề và từ chối nộp muộn; không tự động nộp bài.
 
@@ -143,28 +148,16 @@ Các chế độ trong mục này áp dụng cho file đề của ZIP Exam. Chú
 - Chỉ file `.zip`; tối đa 50 MiB.
 - Kiểm tra signature ZIP, cấu trúc archive, CRC, số entry tối đa 3.000, tổng kích thước giải nén tối đa 250 MiB và đường dẫn không an toàn.
 - Không giải nén archive lên đĩa.
-- Chính sách `once`: chỉ một lần. `configurable`: theo `max_submissions` từ 1–20.
-- Nếu bật `overwrite_previous`, payload cũ bị xóa nhưng metadata lịch sử giữ lại; lần nộp vẫn được tính vào giới hạn.
+- Chính sách `once`: một upload được chấp nhận. `configurable`: tối đa `max_submissions` theo Student + Release.
+- `assignment.status == "submitted"` sau ZIP upload không tự chứng minh attempt terminal: resubmission còn được phép khi quota, thời gian và Release vẫn eligible.
+- Nếu bật `overwrite_previous`, payload ZIP cũ có thể bị xóa nhưng metadata lịch sử giữ lại; lần nộp vẫn tính vào quota. Upload mới được lưu ngay khi server chấp nhận.
+- Force Submit, Teacher End, hết hạn, finalization hoặc hết quota chặn upload tiếp. Không upload tự động file chỉ mới chọn ở trình duyệt. ZIP không đi qua Code Exam grader.
 
-### 4.6 Code Exam và phân phối Paper
+### 4.6 Code Exam và Paper
 
-Chi tiết implementation hiện tại của Paper Builder (quantity, filters, random,
-Select All), vòng đời draft/preview/publish, API và giới hạn ZIP snapshot được
-duy trì trong [`docs/EXAM_PAPER_GUIDE.md`](docs/EXAM_PAPER_GUIDE.md). Nội dung
-bên dưới là đặc tả nền; khi cần acceptance evidence hãy xem
-[`docs/ai/ACCEPTANCE_REPORT.md`](docs/ai/ACCEPTANCE_REPORT.md).
+Paper schema v2 là entity độc lập có revision, trạng thái draft/published và nội dung hiện tại. Published Save Changes giữ ID/trạng thái và cập nhật nội dung có validation/revision guard; Revoke chỉ áp dụng cho Paper v2 và đưa về draft. Legacy Paper giữ contract riêng. Xem docs/EXAM_PAPER_GUIDE.md cho quy tắc hiện hành.
 
-- Ngân hàng câu hỏi lưu trong `questions.json`; bài nộp và lịch sử pretest lưu riêng trong `code_submissions.json` và `code_runs.json`.
-- Chỉ tổ hợp Java + Reflection, Java + STDIO, và Python + STDIO được chấp nhận. Câu hỏi phải được publish sau khi đáp án mẫu vượt qua toàn bộ test/check.
-- Admin tạo Paper từ câu hỏi đang Published, sắp xếp thứ tự, xem trước và xuất bản version bất biến. Có thể lưu Paper ở trạng thái nháp, archive/restore; không xóa Paper còn được release, assignment hoặc Code Exam tham chiếu.
-- Mỗi snapshot lưu nội dung/cấu hình cần cho hiển thị và chấm. Khi câu hỏi nguồn bị unpublish/archive hoặc xóa, Paper version vẫn render từ snapshot; giao diện admin hiển thị cảnh báo nguồn không còn hoạt động hoặc đã bị xóa. Câu hỏi inactive không được thêm mới vào Paper.
-- Code item của exam record chọn `distribution.mode` là `common` hoặc `random` và các `paper_versions`. COMMON yêu cầu đúng một version. RANDOM yêu cầu pool không rỗng; backend kiểm tra Paper/version đã publish, chọn Paper cho từng sinh viên lúc tạo release và lưu lựa chọn. Không random câu hỏi bên trong Paper.
-- Sinh viên tải đúng Code Exam/Paper version trong assignment; thứ tự câu hỏi ổn định. Payload sinh viên chỉ chứa dữ liệu public và visible tests/checks. Không gửi pool Paper thay thế, hidden tests hoặc expected values.
-- Bài nộp Paper mới liên kết `paper_id`, `paper_version_id`, `question_id`, `snapshot_version`; regrade phân giải snapshot gắn với Code Exam/release. Luồng `question_ids` lịch sử tiếp tục được hỗ trợ, không chuyển dữ liệu cũ thành Paper.
-- ZIP Exam vẫn là luồng riêng; chế độ random cho file ZIP không phải chế độ RANDOM cho Paper.
-- Pretest chỉ chạy check/test visible, có quota/cooldown; submission cuối chạy toàn bộ check/test và tuân theo release, exam state, deadline, số lần nộp và chính sách hiển thị điểm.
-- Chỉ admin xem kết quả đầy đủ/test ẩn. Sau khi đề kết thúc, admin có thể chấm lại từng submission; mặc định dùng snapshot gốc, `use_latest_spec=true` chọn Question Bank version mới nhất đã publish. **Giới hạn hiện tại:** tùy chọn này cũng thay snapshot câu hỏi của Paper Exam, nên không bảo đảm regrade theo Paper version đã giao; cần khắc phục hoặc chốt policy trước khi coi historical regrade hoàn tất. Kết quả chấm trước được giữ trong lịch sử.
-- Xóa câu hỏi chỉ được phép khi chưa được tham chiếu bởi code exam, bài nộp hoặc pretest; câu hỏi đã dùng phải archive.
+Khi tạo General Exam Release, backend giữ snapshot Code Exam gắn với Release. Thay đổi Paper sau đó không viết lại snapshot của Release đã tạo. Paper bị revoke vẫn được tham chiếu để hiển thị cảnh báo; tạo Release mới cần Paper Published. Student nhận assignment snapshot; hidden checks/reference answers không được trả qua Student API. ZIP/file Exam là luồng riêng, không dùng Code grader.
 
 ## 5. HTTP API
 
@@ -187,7 +180,8 @@ bên dưới là đặc tả nền; khi cần acceptance evidence hãy xem
 | GET | `/api/admin/server-info` | Admin | IP/URL server |
 | GET | `/api/admin/exams` | Admin | Danh sách file đề |
 | POST | `/api/admin/settings` | Admin | Lưu cấu hình trước khi phát đề |
-| POST | `/api/admin/distribute` | Admin | Phát đề |
+| POST | `/api/admin/distribute` | Admin | Legacy route disabled; returns 410. Use General Exam publish/release workflow. |
+| POST | `/api/admin/start-exam` | Admin | Legacy route disabled; returns 410. Start from Teacher Exam Management. |
 | POST | `/api/admin/end-exam` | Admin | Kết thúc lượt thi |
 | GET | `/api/admin/submissions` | Admin | Danh sách metadata bài nộp |
 | GET | `/admin/submissions/{id}/{filename}` | Admin | Tải file ZIP còn được lưu |

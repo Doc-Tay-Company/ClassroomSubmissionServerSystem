@@ -2,6 +2,8 @@
 
 Tài liệu này mô tả luồng trong source tree được rà soát ngày 2026-11-22; các tên hàm, endpoint và cấu trúc lưu trữ được giữ nguyên bằng tiếng Anh để tìm trong VS Code. Exam distribution ở đây là luồng Exam record trong `general_exams.py`; các endpoint distribution cũ trong `app/exams.py` vẫn được giữ để tương thích. For current API contracts, see [Code Exam API](CODE_EXAM_API.md).
 
+> Legacy POST `/api/admin/distribute` and `/api/admin/start-exam` return HTTP 410. The General Exam release workflow is the supported Teacher distribution/Start path; retained legacy helper code is not an enabled API workflow.
+
 ## A. Tổng quan kiến trúc
 
 | Thành phần | Vai trò trong mã hiện tại | Dữ liệu chính |
@@ -48,15 +50,13 @@ Nguồn: `app/general_exams.py:166-215, 812-832, 834-970`; `app/exams.py:36-40, 
 
 Nguồn: `static/js/exams.js:118, 320, 342, 358, 520, 665-680`; `app/main.py:631-642`; `app/general_exams.py:307, 342, 999, 1036, 1063, 1081, 1160`.
 
-### 4. Student nhìn thấy Exam và bắt đầu làm
+### 4. Student nhận Exam và bắt đầu làm
 
-`GET /api/student/status` gọi `published_for_students()` và trả `published_exams` với `id`, `title`, `tag` cho Exam status `distributed`, lọc participants nếu được cấu hình. `static/js/student.js` tải status và refresh giao diện khi danh sách publish hoặc Exam state đổi. Card hiển thị thông tin này không phải quyền bắt đầu làm.
+GET /api/student/status gọi published_for_students() và trả published_exams cho Exam status distributed; danh sách này không tự cấp quyền làm bài.
 
-Teacher Start gọi `_apply_release()` và ghi `settings.exam_state="started"`, `exam_released=true`, `exam_release_id`; đồng thời materialize assignments có `release_id`, `exam_file` và/hoặc Paper/code-exam refs. Sau đó Student gọi `POST /api/student/start`. `app/exams.py:start_exam()` chỉ chấp nhận khi trạng thái toàn cục đã `started`, Student có assignment cùng release, và mật khẩu (nếu bật) đúng; hàm này ghi `started_at`, `ends_at`, `in_progress` cho assignment đó.
+Teacher Start gọi general_exams.start_exam() / _apply_release(), ghi official_started_at, official_deadline và duration_minutes trong Release rồi materialize các assignment. Student gọi POST /api/student/start; app/main.py lấy deadline qua release_timing() và truyền vào app/exams.py:start_exam(). Student Start ghi thời điểm bắt đầu thực tế và khởi tạo assignment.ends_at bằng deadline chung, không cấp lại thời lượng. Start đầu tiên tại/sau deadline bị từ chối. Time adjustment hợp lệ chỉ đổi deadline hiệu lực của assignment đó.
 
-ZIP access dùng `GET /api/student/exam`, kiểm tra release, Student `started_at`, deadline và đường dẫn file. Code access dùng `GET /api/student/code-exam`, kiểm tra assignment và code exam khớp `release_id`, trạng thái và Paper reference. Trước khi có Student start, hai đường truy cập nội dung này bị từ chối.
-
-Nguồn: `app/main.py:300, 403-420, 820-825`; `static/js/student.js:40, 86-104`; `app/general_exams.py:682, 1081-1158`; `app/exams.py:172-197`; `app/code_exams.py:393-432, 471-558`.
+ZIP access dùng GET /api/student/exam; Code access dùng GET /api/student/code-exam. Cả hai kiểm tra assignment, release, Student Start và trạng thái/deadline tương ứng. GET /api/student/status cung cấp remaining time từ deadline hiệu lực để UI đồng bộ; heartbeat và countdown không thay thế kiểm tra backend.
 
 ### 5. Student pretest, submit và backend grading
 
