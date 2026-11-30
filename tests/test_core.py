@@ -16,7 +16,7 @@ from app.submissions import validate_zip
 class CoreTests(unittest.TestCase):
     def test_account_parser_trims_spaces_and_flags_duplicates(self):
         rows, errors = parse_accounts(" 21010001 | 01/02/2003 | Nguyen Van A  \n21010001|01/02/2003|Duplicate\n\n# comment")
-        self.assertEqual(rows, [{"student_id": "21010001", "dob": "01/02/2003", "full_name": "Nguyen Van A"}])
+        self.assertEqual(rows, [{"student_id": "21010001", "dob": "01/02/2003", "password": "01022003", "full_name": "Nguyen Van A"}])
         self.assertEqual(len(errors), 1)
         self.assertIn("lặp", errors[0]["message"])
 
@@ -118,6 +118,7 @@ class CoreTests(unittest.TestCase):
             "submissions.json": {},
             "code_submissions.json": {},
             "exam_monitoring.json": {"attempts": {}},
+            "login_attempts.json": {},
         }
         request = SimpleNamespace(
             path="/api/student/telemetry",
@@ -159,6 +160,7 @@ class CoreTests(unittest.TestCase):
             "assignments.json": {"student-1": {"release_id": "release-1", "started_at": (now - timedelta(minutes=1)).isoformat(), "ends_at": (now + timedelta(minutes=5)).isoformat(), "status": "in_progress"}},
             "notifications.json": [],
             "exam_monitoring.json": {"attempts": {}},
+            "login_attempts.json": {},
         }
         request = SimpleNamespace(path="/api/student/status", query={})
         handler = object.__new__(main.Handler)
@@ -244,6 +246,7 @@ class CoreTests(unittest.TestCase):
             "submissions.json": {},
             "code_submissions.json": {},
             "exam_monitoring.json": {"attempts": {}},
+            "login_attempts.json": {},
             "settings.json": {"exam_state": "ended", "exam_released": False, "exam_release_id": None},
         }
         with patch("app.main.read_json", side_effect=lambda name: state[name]), patch(

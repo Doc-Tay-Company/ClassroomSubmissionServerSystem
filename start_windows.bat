@@ -16,7 +16,7 @@ if errorlevel 1 (
 )
 
 echo [INFO] Starting server on http://127.0.0.1:8080 ...
-start "" /b ".venv\Scripts\python.exe" run_server.py
+start "" /b ".venv\Scripts\python.exe" submission_server.py runserver 127.0.0.1:8080
 
 echo [INFO] Waiting for the server, then opening the login page...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ready=$false; 1..30 | ForEach-Object { try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/health -TimeoutSec 1 | Out-Null; $ready=$true; break } catch {}; Start-Sleep -Milliseconds 500 }; if ($ready) { Start-Process 'http://127.0.0.1:8080/login' } else { exit 1 }"

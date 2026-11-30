@@ -6,6 +6,7 @@ import ipaddress
 import os
 import secrets
 import time
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from .config import SESSION_TTL_SECONDS, SESSION_COOKIE, LOCKOUT_SECONDS, MAX_FAILED_LOGINS
 from .storage import read_json, write_json, utc_now, audit
@@ -85,6 +86,7 @@ def record_login_failure(key: str) -> int:
     item["failures"] = int(item.get("failures", 0)) + 1
     if item["failures"] >= MAX_FAILED_LOGINS:
         item["locked_until"] = now + LOCKOUT_SECONDS
+        item["locked_at"] = now
         item["failures"] = 0
         item["window_start"] = now
     attempts[key] = item
@@ -95,6 +97,39 @@ def clear_login_failures(key: str) -> None:
     attempts = read_json("login_attempts.json")
     attempts.pop(key, None)
     write_json("login_attempts.json", attempts)
+
+def _iso_timestamp(value: float) -> str | None:
+    if not value:
+        return None
+    return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+
+def login_state_from(item: dict | None, now: float | None = None) -> dict:
+    """Summarize remaining login attempts for one ``username.casefold()`` key."""
+    current = now if now is not None else time.time()
+    data = item or {}
+    locked_until = float(data.get("locked_until") or 0)
+    if locked_until > current:
+        return {
+            "max_attempts": MAX_FAILED_LOGINS,
+            "remaining_attempts": 0,
+            "locked": True,
+            "locked_until": _iso_timestamp(locked_until),
+            "locked_at": _iso_timestamp(float(data.get("locked_at") or 0)),
+        }
+    failures = int(data.get("failures") or 0)
+    window_start = float(data.get("window_start") or 0)
+    if window_start and current - window_start > LOCKOUT_SECONDS:
+        failures = 0
+    return {
+        "max_attempts": MAX_FAILED_LOGINS,
+        "remaining_attempts": max(0, MAX_FAILED_LOGINS - failures),
+        "locked": False,
+        "locked_until": None,
+        "locked_at": None,
+    }
+
+def login_state(key: str) -> dict:
+    return login_state_from(read_json("login_attempts.json").get(key))
 
 def logout_session(token: str) -> None:
     sessions = read_json("sessions.json")

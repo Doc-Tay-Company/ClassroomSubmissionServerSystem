@@ -175,21 +175,23 @@ ClassroomSubmissionServer/
 │   └── test_core.py         # Unit tests
 ├── requirements.txt         # Jinja2 only
 ├── setup_windows.bat        # One-click Windows setup
+├── setup_widget.bat         # Check/install Python 3.13 and Java 25
 ├── start_windows.bat        # One-click Windows start
 ├── start_unix.sh            # macOS/Linux start script
 ├── run_server.py            # Server entry point
-└── submission_server.py     # Legacy launcher alias
+├── submission_server.py     # Entry point: runserver host:port
+└── tools/                   # Environment widget + elevated installer
 ```
 
 ---
 
 ## 6. Requirements
 
-- **Python 3.10 or later** (3.12 / 3.13 recommended).
+- **Python 3.13 or later** — run `setup_widget.bat` to check and install it.
 - **Jinja2 ≥ 3.1, < 4** — the only runtime dependency outside the standard library.
 - No database server, Node.js, or internet connection is needed once Jinja2 is installed.
 - Place the project folder in a location where the running user has **write access** (e.g. `C:\ClassroomSubmissionServer\` on Windows). Avoid `Program Files` or cloud-synced folders during exams.
-- **Automatic code grading (backend API, not yet integrated into the web UI): Windows with Windows Job Objects and JDK 17+ (`java` and `javac` from the same JDK).** On Windows, startup validates the JDK and stops with a clear error if it is missing or unusable. The existing ZIP submission workflow remains separate and can still run on macOS/Linux; code grading is unavailable there.
+- **Automatic code grading (backend API, not yet integrated into the web UI): Windows with Windows Job Objects and JDK 17+ (Java 25 recommended — `setup_widget.bat` installs it).** On Windows, startup only warns when Java is missing or older than 25, so the server still starts. The existing ZIP submission workflow remains separate and can still run on macOS/Linux; code grading is unavailable there.
 
 ---
 
@@ -202,7 +204,8 @@ ClassroomSubmissionServer/
 3. Double-click **`setup_windows.bat`**.
    - Creates a `.venv` virtual environment inside the project.
    - Installs Jinja2 into the venv (not the system Python).
-4. When setup completes, double-click **`start_windows.bat`** to launch (see §9).
+4. If the machine is missing Python 3.13 or Java 25, double-click **`setup_widget.bat`** to check and install them (Windows asks for Administrator; winget first, then `installers/`). Its “Phương án thủ công” section shows the PowerShell command that excludes `installers/` from Microsoft Defender and buttons that open the official Python and Java download pages.
+5. Double-click **`start_windows.bat`** to launch (see §9).
 
 ### Option B — Manual
 
@@ -249,7 +252,7 @@ Double-click **`start_windows.bat`**. The script will:
 
 Manual start:
 ```bat
-.venv\Scripts\python.exe run_server.py
+.venv\Scripts\python.exe submission_server.py runserver 127.0.0.1:8080
 ```
 
 ### macOS / Linux
@@ -264,7 +267,7 @@ Or manually:
 ./.venv/bin/python run_server.py
 ```
 
-The terminal prints both the **local URL** (`http://127.0.0.1:8080`) and one or more **LAN URLs** (e.g. `http://192.168.1.10:8080`). Share the LAN URL with students.
+`start_windows.bat` binds `127.0.0.1`, so only the instructor machine can open **`http://127.0.0.1:8080`**. If students must connect over the LAN, start the server with `submission_server.py runserver 0.0.0.0:8080` instead; the terminal then also prints the LAN URLs.
 
 ### Changing the port
 
@@ -273,7 +276,7 @@ If port `8080` is already in use:
 **Windows (PowerShell):**
 ```powershell
 $env:CSS_PORT = "8081"
-.\.venv\Scripts\python.exe run_server.py
+.\.venv\Scripts\python.exe submission_server.py runserver 127.0.0.1:8081
 ```
 
 **macOS / Linux:**
@@ -370,7 +373,7 @@ Obtain a certificate and private key trusted by student machines.
 ```powershell
 $env:CSS_TLS_CERT = "C:\certs\server.crt"
 $env:CSS_TLS_KEY  = "C:\certs\server.key"
-.\.venv\Scripts\python.exe run_server.py
+.\.venv\Scripts\python.exe submission_server.py runserver 127.0.0.1:8080
 ```
 
 **macOS / Linux:**

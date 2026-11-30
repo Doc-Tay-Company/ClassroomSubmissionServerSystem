@@ -119,7 +119,9 @@
       const remaining = row.attempt_state === "active"
         ? `${Math.floor(row.remaining_seconds / 60)}:${String(row.remaining_seconds % 60).padStart(2, "0")}`
         : ({ not_started: "Ch\u01b0a b\u1eaft \u0111\u1ea7u", no_show: "Kh\u00f4ng d\u1ef1 thi", awaiting_completion: "00:00", completed: "\u0110\u00e3 ho\u00e0n th\u00e0nh", unassigned: "\u2014" }[row.attempt_state] || "\u2014");
-      return `<tr class="${alerts ? "row-warning" : ""}"><td><div class="cell-main">${escape(row.student_id)}</div><div class="cell-sub">${escape(row.full_name)}</div></td><td class="code-text">${escape(row.ip || "—")}</td><td>${row.logged_in ? '<span class="status-pill status-green">Đang đăng nhập</span>' : '<span class="status-pill status-gray">Ngoại tuyến / chưa đăng nhập</span>'}<div class="cell-sub">${escape(row.last_seen || "")}</div></td><td>${escape(row.exam_file || "—")}</td><td>${remaining}</td><td>${row.submission_count || 0} lần</td><td><div class="user-agent">${escape(row.user_agent || "—")}</div></td><td>${alerts || '<span class="muted">Bình thường</span>'}<div>${historyPanel}</div></td><td><button class="btn btn-secondary btn-small" data-force="${escape(row.student_id)}">Ép nộp</button> <button class="btn btn-secondary btn-small" data-adjust="${escape(row.student_id)}">Điều chỉnh giờ</button></td></tr>`;
+      const loginRemaining = Number(row.login_attempts_remaining ?? 3);
+      const loginHint = row.login_locked ? '<div class="cell-sub">Đã khóa đăng nhập</div>' : loginRemaining < 3 ? `<div class="cell-sub">Còn ${loginRemaining}/3 lượt đăng nhập</div>` : "";
+      return `<tr class="${alerts ? "row-warning" : ""}"><td><div class="cell-main">${escape(row.student_id)}</div><div class="cell-sub">${escape(row.full_name)}</div></td><td class="code-text">${escape(row.ip || "—")}</td><td>${row.logged_in ? '<span class="status-pill status-green">Đang đăng nhập</span>' : '<span class="status-pill status-gray">Ngoại tuyến / chưa đăng nhập</span>'}<div class="cell-sub">${escape(row.last_seen || "")}</div>${loginHint}</td><td>${escape(row.exam_file || "—")}</td><td>${remaining}</td><td>${row.submission_count || 0} lần</td><td><div class="user-agent">${escape(row.user_agent || "—")}</div></td><td>${alerts || '<span class="muted">Bình thường</span>'}<div>${historyPanel}</div></td><td><button class="btn btn-secondary btn-small" data-force="${escape(row.student_id)}">Ép nộp</button> <button class="btn btn-secondary btn-small" data-adjust="${escape(row.student_id)}">Điều chỉnh giờ</button></td></tr>`;
     }).join("") || '<tr><td colspan="9" class="empty-cell">Không có dữ liệu.</td></tr>';
     renderHistoryDialog();
   }
@@ -163,12 +165,24 @@
     renderNotificationStudents();
     renderParticipants();
   }
+  function loginAttemptsCell(row) {
+    const state = row.login || {};
+    const max = Number(state.max_attempts) || 3;
+    if (state.locked) {
+      const until = state.locked_until ? new Date(state.locked_until) : null;
+      const untilText = until && !Number.isNaN(until.getTime()) ? until.toLocaleTimeString("vi-VN") : "";
+      return `<span class="status-pill status-red">Hết lượt</span><div class="cell-sub">Đã khóa${untilText ? " đến " + untilText : ""}</div>`;
+    }
+    const remaining = Number(state.remaining_attempts ?? max);
+    const tone = remaining <= 1 ? "status-red" : remaining < max ? "status-amber" : "status-green";
+    return `<span class="status-pill ${tone}">Còn ${remaining}/${max}</span><div class="cell-sub">lượt đăng nhập</div>`;
+  }
   function renderStudents() {
     const body = $("accounts-body");
     if (!body) return;
     const query = ($("account-search")?.value || "").toLowerCase();
     const rows = students.filter((row) => [row.student_id, row.full_name, row.last_ip].join(" ").toLowerCase().includes(query));
-    body.innerHTML = rows.map((row) => `<tr><td class="cell-main">${escape(row.student_id)}</td><td>${escape(row.full_name)}</td><td>${row.active ? '<span class="status-pill status-green">Hoạt động</span>' : '<span class="status-pill status-red">Đã khóa</span>'}</td><td class="code-text">${escape(row.last_ip || "—")}</td><td><div class="actions-inline"><button class="btn btn-secondary btn-small" data-toggle-account="${escape(row.student_id)}">${row.active ? "Khóa" : "Mở khóa"}</button><button class="btn btn-secondary btn-small" data-reset-account="${escape(row.student_id)}">Đặt lại mật khẩu</button><button class="btn btn-secondary btn-small" data-unlock-account="${escape(row.student_id)}">Gỡ khóa login</button></div></td></tr>`).join("") || '<tr><td colspan="5" class="empty-cell">Chưa có tài khoản.</td></tr>';
+    body.innerHTML = rows.map((row) => `<tr><td class="cell-main">${escape(row.student_id)}</td><td>${escape(row.full_name)}</td><td>${row.active ? '<span class="status-pill status-green">Hoạt động</span>' : '<span class="status-pill status-red">Đã khóa</span>'}</td><td>${loginAttemptsCell(row)}</td><td class="code-text">${escape(row.last_ip || "—")}</td><td><div class="actions-inline"><button class="btn btn-secondary btn-small" data-toggle-account="${escape(row.student_id)}">${row.active ? "Khóa" : "Mở khóa"}</button><button class="btn btn-secondary btn-small" data-reset-account="${escape(row.student_id)}">Đặt lại mật khẩu</button><button class="btn btn-secondary btn-small" data-unlock-account="${escape(row.student_id)}">Gỡ khóa login</button></div></td></tr>`).join("") || '<tr><td colspan="6" class="empty-cell">Chưa có tài khoản.</td></tr>';
   }
   function renderNotificationStudents() {
     const box = $("notification-students");
