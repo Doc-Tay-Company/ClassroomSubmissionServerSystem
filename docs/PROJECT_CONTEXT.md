@@ -1,6 +1,6 @@
 ﻿# Bối cảnh dự án
 
-> Reconciled against the current source tree on 2026-11-22. This is a product/context summary, not a deployment or operational acceptance claim. See [documentation index](README.md) for project footprint and document ownership.
+> Source-checked on 2026-11-29 for the workflows described here. This is a product/context summary, not a deployment or operational acceptance claim. Follow the [documentation index](README.md) for reading order and document ownership.
 
 ## Mục đích và môi trường
 
@@ -36,21 +36,21 @@ Exam có các trạng thái chính Draft, Published/Distributed, Started, Ended:
 
 1. Draft cho phép Teacher cấu hình.
 2. Publish tạo release/hiển thị Exam cho Student đủ điều kiện nhưng chưa cho phép bắt đầu làm.
-3. Teacher chủ động Start.
-4. Student thực hiện Student Start riêng; backend kiểm tra Teacher state, assignment/release, password nếu cấu hình rồi ghi thời gian bắt đầu/deadline.
+3. Teacher chủ động Start; backend ghi `official_started_at`, `official_deadline`, và `duration_minutes` trong Release.
+4. Student thực hiện Student Start riêng; backend kiểm tra Teacher state, assignment/release, deadline chính thức và password nếu cấu hình. Assignment ghi `started_at` của Student và đặt `ends_at` theo deadline chung. Student vào muộn chỉ còn thời gian còn lại; Start lần đầu tại/sau deadline bị từ chối. Time adjustment hợp lệ chỉ đổi effective deadline của assignment.
 5. Published-not-Started có thể sửa nếu release chưa có Student activity làm mất tính toàn vẹn. Started/Ended không được sửa.
-6. End đóng quyền làm bài theo release/deadline.
+6. End đóng quyền làm bài theo release. Bài Code được hoàn tất theo effective `assignment.ends_at`; deadline sweep hiện có xử lý attempt đã Start. Student chưa Start không nhận attempt/submission giả.
 
-Code Exam có Pretest và Submit chính thức; file Exam có luồng access/submit riêng. Không có automatic scheduling trong source đã kiểm tra.
+Code Exam có Pretest và Submit chính thức; ZIP/file Exam có luồng access/upload riêng. ZIP upload được lưu ngay sau khi server chấp nhận. `once` có một lượt; `configurable` có quota theo Student + Release. ZIP `submitted` vẫn có thể resubmit khi quota/thời gian còn và chưa bị terminate; `overwrite_previous` có thể xóa payload cũ nhưng giữ metadata lịch sử. ZIP không đi qua Code grader. Teacher End, Force Submit, hết hạn hoặc hết quota chặn upload mới.
 
 ### Grading
 Runner hỗ trợ Java Reflection, Java STDIO, Python STDIO. Practice chỉ chạy visible checks; Official Exam chạy grading đầy đủ theo snapshot, gồm hidden checks nếu cấu hình. `app/grading.py` chuẩn hóa/tổng hợp điểm; execution nằm ở `app/code_exams.py`, `app/code_runner.py`, `app/java_runner.py`, `app/windows_job.py`.
 
 ### Official Exam completion and results
-Code Exam drafts accepted by the server are checkpointed separately from browser-local drafts. Manual submit or the server deadline/finalization path creates official submissions from eligible saved work; detailed Student results are available only when the Exam's score-visibility setting allows it. ZIP/file Exam submissions remain a separate upload flow and cannot be recovered if the file was never uploaded.
+Code Exam drafts accepted by the server are checkpointed separately from browser-local drafts. Manual submit or the server deadline/finalization path creates official submissions from eligible saved work; detailed Student results are available only when the Exam's score-visibility setting allows it. Teacher Results uses the Release roster and its student_started_at markers to distinguish not-started, no-show, started-without-submission and submitted states without creating synthetic attempts or grades. ZIP/file Exam submissions remain a separate upload flow and cannot be recovered if the file was never uploaded.
 
 ### Teacher Monitoring
-Presence and monitoring are separate. Authenticated Student status requests refresh session presence. The current Student page sends telemetry snapshots only for an active attempt and submits events scoped to the Student/release; event history and counters persist in `exam_monitoring.json`. Teacher Monitoring polls the current snapshot and fetches event history incrementally. The tab signal is an approximate same-origin page count, not a complete browser-tab inventory.
+Presence and monitoring are separate. Authenticated Student status requests refresh session presence. The current Student page sends telemetry snapshots/events only for active Code Exam attempts; ZIP exams retain heartbeat, status polling, deadlines and Practice Lock but do not create behavioral violations. Event history and counters persist in `exam_monitoring.json`. Teacher Monitoring polls the current snapshot and fetches event history incrementally. The tab signal is an approximate same-origin page count, not a complete browser-tab inventory. Intervals and recovery behavior are listed in [Architecture](ARCHITECTURE.md#46-http-polling-local-timers-and-server-work).
 
 The Student entry flow includes a multi-page precheck and a fullscreen gate. Practice endpoints and UI are locked for that Student while an Official Exam attempt is active; this does not change another Student's Practice access. These UI signals and stored technical events are not independent proof of misconduct.
 
@@ -65,7 +65,7 @@ The Student entry flow includes a multi-page precheck and a fullscreen gate. Pra
 
 ## Scope boundaries and remaining proposals
 
-Exam-scoped telemetry, event history, tab precheck/fullscreen entry, Practice lock, and server-side code-exam completion are implemented in the current source. Their existence does not by itself establish browser acceptance or deployment readiness. Other roadmap ideas such as public hosting, multi-process storage, or a database migration remain outside this project description unless separately approved. The [monitoring plan](EXAM_MONITORING_IMPLEMENTATION_PLAN.md) records the approved scope and implementation status; the [Telemetry Audit](TELEMETRY_ARCHITECTURE_AUDIT.md) is historical.
+Exam-scoped telemetry, event history, tab precheck/fullscreen entry for Code Exams, Practice lock, release-scoped timing, and server-side Code Exam completion are implemented in current source. Their existence does not by itself establish browser acceptance or deployment readiness. JSON writes are atomic per file with process-local synchronization; multi-file crash atomicity and cross-process locking are not provided. Other roadmap ideas such as public hosting, multi-process storage, or a database migration remain outside this project description unless separately approved. The [monitoring plan](EXAM_MONITORING_IMPLEMENTATION_PLAN.md) records the approved scope and implementation status; the [Telemetry Audit](TELEMETRY_ARCHITECTURE_AUDIT.md) is historical.
 
 ## Tài liệu liên quan
 - [Architecture](ARCHITECTURE.md), [Decisions](DECISIONS.md), [Known Issues](KNOWN_ISSUES.md), [Engineering Lessons](ENGINEERING_LESSONS.md).

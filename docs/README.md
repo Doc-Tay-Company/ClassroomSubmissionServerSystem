@@ -10,17 +10,30 @@ Counts are a checkout snapshot, not product limits. Runtime JSON contents, logs,
 |---|---:|
 | Python files under `app/` | 22 (including `__init__.py`) |
 | Frontend JavaScript files under `static/js/` | 14 |
-| HTML templates | 6 |
-| Test files under `tests/` | 27 (16 Python, 11 JavaScript) |
-| Markdown documents in `docs/` before this index | 17 |
+| HTML templates | 7 |
+| Test files under `tests/` | 30 (16 Python, 14 JavaScript) |
+| Markdown documents in `docs/`, including this index | 19 |
 
 The application covers accounts and roles, question authoring, Practice, Papers, ZIP/file exams and code exams, distribution/releases/assignments, grading and regrading, results, exam monitoring, and server-side exam completion. The implementation is a threaded Python HTTP server with local browser assets and JSON/JSONL persistence; these counts do not establish supported classroom capacity, deployment readiness, or test status.
+
+## Recommended reading order
+
+1. [`SYSTEM_ONBOARDING_GUIDE.md`](SYSTEM_ONBOARDING_GUIDE.md) as the starting point for new teammates; it explains the system and traces the main user workflows.
+2. [`../README.md`](../README.md) for setup and operating prerequisites.
+3. [`../CONTEXT.md`](../CONTEXT.md) for a short developer/agent handoff and current high-risk contracts.
+4. [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md) for product areas and workflow boundaries.
+5. [`ARCHITECTURE.md`](ARCHITECTURE.md) for request paths, timing, polling, persistence and runtime constraints.
+6. Use the specialist guides below for Paper/Exam authoring, APIs, or source navigation; consult [`DECISIONS.md`](DECISIONS.md) for approved policy and [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) for limitations.
+
+`SPECIFICATION.md` is a legacy baseline, not the authority for every current behavior. Source code wins when it differs from any document. Reports under “Historical reports” are point-in-time records, not current instructions.
 
 ## Current reference documents
 
 | Document | Use it for |
 |---|---|
+| [System Onboarding Guide](SYSTEM_ONBOARDING_GUIDE.md) | New teammate orientation, source map, core concepts and end-to-end flows. |
 | [Project context](PROJECT_CONTEXT.md) | Product areas, roles, current workflows, and Practice/Official Exam boundary. |
+| [Root context](../CONTEXT.md) | Concise current handoff for developers/agents; links to authoritative detailed references. |
 | [Architecture](ARCHITECTURE.md) | Runtime components, persistence, data flows, and implementation constraints. |
 | [Codebase architecture](codebase-architecture/README.md) | Repository map, technology, and detailed source navigation. |
 | [Code Exam API](CODE_EXAM_API.md) | Paper, Exam, results, student code API and compatibility behavior. |

@@ -183,7 +183,29 @@ server before the deadline. The ZIP/file upload path remains separate.
 
 ZIP release distribution remains the separate `distribution_mode` /
 `distribution_config` workflow. Its random mode chooses exam files, not Paper
-versions. Existing `/api/student/submit` and ZIP validation are unchanged.
+versions. The Paper APIs do not replace the separate ZIP upload route and validation flow described below.
+
+For the current General Exam lifecycle, `POST /api/student/submit` validates
+the authenticated Student's started assignment, active `release_id`, effective
+`ends_at`, terminal markers, and ZIP quota before accepting the upload.
+`submissions.accept_submission()` writes the accepted payload to the
+`submissions/` directory during the request and then stores metadata in
+`submissions.json`; it is not deferred to Force Submit or Completion. The
+`once` policy permits one upload. `configurable` permits `max_submissions`
+uploads per Student + Release while the attempt remains eligible, including
+after an earlier upload. `overwrite_previous` can unlink the prior payload
+while retaining its metadata record. A quota-exhausted, expired, forced,
+finalized, or ended attempt cannot upload again. ZIP files are not graded by
+the Code Exam grading pipeline. Teacher lists metadata with
+`GET /api/admin/submissions` and downloads a retained payload with
+`GET /admin/submissions/{id}/{filename}`. A browser-selected but unuploaded
+file is not part of server submission state.
+
+The assignment's `status="submitted"` alone does not mean a configurable ZIP
+attempt is terminal: use `zip_submission_eligibility()` for remaining quota
+and effective-deadline checks. Code Exam completion has its separate
+`code_attempts.json` finalization contract. The two submission stores and
+completion paths must not be conflated.
 
 Paper records (including legacy versions), exam releases, assignments and
 submissions are stored in separate JSON files. Storage uses process-local locking and per-file atomic

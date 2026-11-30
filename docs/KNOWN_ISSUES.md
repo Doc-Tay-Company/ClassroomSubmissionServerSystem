@@ -38,4 +38,4 @@ R03 có nested Comparable `instances`, `comparisons`, `expected_order`. Trước
 
 - Browser-specific Fullscreen API, storage/privacy behavior, and multi-page races have not been runtime-tested in this documentation pass.
 - Có test trong repository không chứng minh test đã chạy trên working tree hiện tại.
-- The working tree contains pre-existing changes to `data/code_exams.json` and `data/code_submissions.json`; this documentation update did not read or edit those runtime records.
+- Runtime JSON records are operational/private data and were not read or edited during this documentation consolidation. Working-tree state is not recorded here because it changes between checkouts.
