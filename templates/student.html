@@ -3,7 +3,7 @@
 {% block extra_styles %}<link rel="stylesheet" href="/static/css/student-code.css">{% endblock %}
 {% block body %}
 <header class="topbar ui-header"><div class="brand"><i class="fa fa-laptop"></i> Classroom Submission Server</div><div id="student-header-actions" style="display:flex;gap:0.5rem;align-items:center;"><a href="/practice" class="btn btn-ghost ui-action"><i class="fa fa-code"></i> Thư viện Luyện tập</a><form action="/logout" method="post"><button class="btn btn-ghost ui-action" type="submit"><i class="fa fa-sign-out"></i> Đăng xuất</button></form></div></header>
-<main class="page-wrap narrow ui-page mx-auto max-w-4xl px-6 py-8">
+<main class="page-wrap student-shell ui-page mx-auto px-6 py-8">
   <section class="welcome-panel"><div><p class="eyebrow">KHU VỰC SINH VIÊN</p><h1>Xin chào, {{ student.full_name }}</h1><p class="muted">MSSV: <strong>{{ session.user_id }}</strong></p></div><span class="status-pill status-blue">Đã đăng nhập</span></section>
   <section class="panel bg-white rounded-2xl border p-6 mb-5" id="student-panel" {% if assignment and assignment.code_exam_id and assignment.started_at and assignment.status == 'in_progress' and settings.exam_state == 'started' %}inert{% endif %} data-exam-state="{{ settings.exam_state or 'idle' }}" data-published="{% for item in published_exams %}{{ item.id }}{% if not loop.last %},{% endif %}{% endfor %}" data-home-view="{{ 'true' if home_view else 'false' }}" data-assigned="{{ '1' if assignment else '0' }}" data-assignment-release="{{ assignment.release_id if assignment and assignment.release_id else '' }}" data-zip-exam="{{ 'true' if assignment and assignment.exam_file else 'false' }}" data-assignment-status="{{ assignment.status if assignment else '' }}" data-assignment-started-at="{{ assignment.started_at if assignment and assignment.started_at else '' }}">
     <div id="student-notifications" class="hidden"></div><div class="panel-heading"><div><h2><i class="fa fa-file-text-o"></i> {{ 'Màn hình chính' if home_view else 'Bài thi của bạn' }}</h2><p class="muted">{{ 'Trạng thái bài thi và các thao tác sau khi hoàn thành.' if home_view else 'Đề thi chỉ được mở sau khi bạn nhấn bắt đầu làm bài.' }}</p></div></div>
@@ -49,7 +49,7 @@
       <button id="start-exam" class="btn btn-primary ui-action"><i class="fa fa-play"></i> Bắt đầu làm bài</button>
       <p class="fine-print">Thời gian bắt đầu được ghi nhận trên server. Không thể kéo dài giờ thi bằng cách thay đổi đồng hồ máy tính.</p>
     {% else %}
-      <div class="exam-status-grid"><div><span class="muted">Trạng thái</span><strong>{{ {'in_progress':'Đã bắt đầu','submitted':'Đã nộp','ended':'Đã kết thúc','expired':'Hết giờ'}.get(assignment.status, assignment.status) }}</strong></div><div><span class="muted">Đề được giao</span><strong>{{ assignment.exam_file or ('Đề thi code' if assignment.code_exam_id else '—') }}</strong></div><div><span class="muted">Bắt đầu</span><strong data-local-clock="{{ assignment.started_at }}"></strong></div><div><span class="muted">Kết thúc</span><strong data-local-clock="{{ assignment.ends_at }}" data-effective-deadline></strong></div><div><span class="muted">Thời gian còn lại</span><strong id="countdown" data-remaining="{{ remaining or 0 }}">--:--</strong></div></div>
+      <div class="exam-status-grid exam-status-grid-student"><div><span class="muted">Trạng thái</span><strong>{{ {'in_progress':'Đã bắt đầu','submitted':'Đã nộp','ended':'Đã kết thúc','expired':'Hết giờ'}.get(assignment.status, assignment.status) }}</strong></div><div><span class="muted">Đề được giao</span><strong>{{ assignment.exam_file or ('Đề thi code' if assignment.code_exam_id else '—') }}</strong></div><div><span class="muted">Bắt đầu</span><strong data-local-clock="{{ assignment.started_at }}"></strong></div><div><span class="muted">Kết thúc</span><strong data-local-clock="{{ assignment.ends_at }}" data-effective-deadline></strong></div><div class="exam-countdown-card"><span class="muted">Thời gian còn lại</span><strong id="countdown" role="timer" aria-live="off" data-remaining="{{ remaining or 0 }}">--:--</strong></div></div>
       {% if assignment.exam_file %}
         <a class="btn btn-primary ui-action" href="/api/student/exam" target="_blank" rel="noopener"><i class="fa fa-file-pdf-o"></i> Mở đề thi</a>
         <hr class="rule">
@@ -65,12 +65,16 @@
           <div id="student-code-content" class="hidden">
             <header class="code-exam-heading"><div><p class="eyebrow">BÀI THI CODE</p><h2 id="code-exam-title"></h2><p id="code-exam-summary" class="fine-print"></p></div><div class="code-exam-heading-actions"><span id="code-exam-state" class="status-pill status-blue"></span><a id="code-home" class="btn btn-secondary btn-small hidden" href="/?view=home"><i class="fa fa-home"></i> Trang chủ</a></div></header>
             <div class="code-layout">
+              <aside class="code-navigation-panel" aria-label="Điều hướng câu hỏi">
+              <p class="code-navigation-heading">Điều hướng câu hỏi <span>Chọn câu để tiếp tục làm bài.</span></p>
               <nav id="code-question-nav" class="code-question-nav" aria-label="Danh sách câu hỏi"></nav>
+              </aside>
               <div class="code-question-pane">
             <div class="code-workspace"><section class="code-workspace-pane" id="code-question-information"></section><section class="code-workspace-pane">
             <div class="code-editor-heading"><label for="student-code-editor" id="code-editor-label">Mã nguồn</label><span id="code-filename" class="code-filename"></span></div>
             <textarea id="student-code-editor" class="student-code-editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="code-editor-hint"></textarea>
             <p id="code-editor-hint" class="fine-print">Nhấn Tab để thụt lề. Bản nháp từng câu được lưu trên trình duyệt và đồng bộ định kỳ lên máy chủ. Khi hết giờ hoặc mất kết nối, chỉ phần máy chủ đã tiếp nhận đúng hạn có thể tự nộp; phần chưa đồng bộ vẫn được giữ trên trình duyệt.</p>
+            <p id="code-sync-status" class="code-sync-status" data-state="ready" role="status" aria-live="polite">Bản nháp được lưu trên thiết bị này và đồng bộ lên máy chủ.</p>
             <div class="form-actions code-controls">
               <button type="button" class="btn btn-secondary" id="code-restore-starter"><i class="fa fa-undo"></i> Khôi phục mã khởi tạo</button>
               <button type="button" class="btn btn-secondary" id="code-run"><i class="fa fa-play"></i> Chạy thử</button>

@@ -40,6 +40,55 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(SecurityError):
             check_origin(request)
 
+    def test_origin_rejects_cross_site_fetch_metadata_when_origin_is_missing(self):
+        request = SimpleNamespace(
+            headers={"Sec-Fetch-Site": "cross-site", "Host": "localhost:8080"}
+        )
+        with self.assertRaises(SecurityError):
+            check_origin(request)
+
+    def test_origin_rejects_same_site_fetch_metadata_when_origin_is_missing(self):
+        request = SimpleNamespace(
+            headers={"Sec-Fetch-Site": "same-site", "Host": "localhost:8080"}
+        )
+        with self.assertRaises(SecurityError):
+            check_origin(request)
+
+    def test_origin_allows_non_browser_request_without_origin_or_fetch_metadata(self):
+        request = SimpleNamespace(headers={"Host": "localhost:8080"})
+        check_origin(request)
+
+    def test_post_route_runs_origin_check_before_parsing_or_mutating(self):
+        handler = object.__new__(main.Handler)
+        handler.headers = {
+            "Origin": "http://evil.example",
+            "Host": "localhost:8080",
+        }
+        handler.path = "/api/admin/accounts/import"
+        with patch.object(main.Handler, "_handle_error") as handle_error, patch.object(
+            main.Handler, "_parse_body"
+        ) as parse_body:
+            main.Handler.do_POST(handler)
+        error = handle_error.call_args.args[0]
+        self.assertIsInstance(error, SecurityError)
+        self.assertEqual(error.status, 403)
+        parse_body.assert_not_called()
+
+    def test_delete_route_runs_origin_check_before_request_handling(self):
+        handler = object.__new__(main.Handler)
+        handler.headers = {
+            "Origin": "http://evil.example",
+            "Host": "localhost:8080",
+        }
+        with patch.object(main.Handler, "_handle_error") as handle_error, patch.object(
+            main.Handler, "_request"
+        ) as make_request:
+            main.Handler.do_DELETE(handler)
+        error = handle_error.call_args.args[0]
+        self.assertIsInstance(error, SecurityError)
+        self.assertEqual(error.status, 403)
+        make_request.assert_not_called()
+
     def test_origin_rejects_different_port(self):
         request = SimpleNamespace(headers={"Origin": "http://localhost:8000", "Host": "localhost:8080"})
         with self.assertRaises(SecurityError):

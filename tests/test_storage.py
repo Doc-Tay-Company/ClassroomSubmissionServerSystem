@@ -38,6 +38,9 @@ class StorageInitializationTests(unittest.TestCase):
                     "login_attempts.json",
                     "machines.json",
                     "notifications.json",
+                    "manual_grades.json",
+                    "exam_result_releases.json",
+                    "exam_teacher_assignments.json",
                 ):
                     with self.subTest(name=name):
                         self.assertTrue((data_dir / name).is_file())
@@ -45,3 +48,17 @@ class StorageInitializationTests(unittest.TestCase):
                             json.load(file)
 
                 self.assertEqual(storage.read_json("admins.json"), local_admins)
+
+    def test_single_process_lock_rejects_second_owner_and_releases_cleanly(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "server.lock"
+            first = storage.SingleProcessLock(path)
+            second = storage.SingleProcessLock(path)
+            first.acquire()
+            try:
+                with self.assertRaises(RuntimeError):
+                    second.acquire()
+            finally:
+                first.release()
+            second.acquire()
+            second.release()

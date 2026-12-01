@@ -3,6 +3,7 @@ Jinja2 is used only to render the existing HTML templates; no FastAPI, Pydantic,
 Uvicorn, Starlette, or multipart package is required.
 """
 from __future__ import annotations
+from copy import deepcopy
 import hashlib
 import html
 import json
@@ -32,12 +33,14 @@ from .config import BASE_DIR, DATA_DIR, LOG_DIR, EXAM_DIR, UPLOAD_DIR, STATIC_DI
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 from .accounts import parse_accounts
-from .http import inline_filename_header
-from .storage import initialize, read_json, write_json, audit, utc_now, transaction
-from .security import hash_password, verify_password, new_session, get_session, require_user, client_ip, login_allowed, record_login_failure, clear_login_failures, logout_session, SecurityError
+from .http import attachment_filename_header, inline_filename_header
+from .storage import initialize, read_json, write_json, audit, utc_now, transaction, SingleProcessLock
+from .security import hash_password, verify_password, new_session, get_session, require_user, client_ip, login_allowed, record_login_failure, clear_login_failures, logout_session, check_origin, SecurityError
 from .exams import list_exam_files, distribute_exams, start_exam, start_exam_session, end_exam_session, remaining_seconds, is_active_exam_attempt
 from . import exam_monitoring
 from . import exam_completion
+from . import exam_access, manual_grading
+from . import xlsx_export
 from . import general_exams
 from .general_exams import ExamError
 from .submissions import accept_submission, zip_submission_eligibility
@@ -333,6 +336,12 @@ class Handler(BaseHTTPRequestHandler):
         try: return require_user(req, role)
         except SecurityError as e: raise ClientError(e.status,e.detail)
 
+    def _exam_staff(self, req, exam_id):
+        sess=self._auth(req)
+        try: exam_access.require_exam_access(sess.get("user_id"),sess.get("role"),exam_id)
+        except exam_access.ExamAccessError as e: raise ClientError(e.status,e.detail)
+        return sess
+
     def do_HEAD(self): self.do_GET()
 
     def do_PUT(self):
@@ -381,14 +390,21 @@ class Handler(BaseHTTPRequestHandler):
                 "/admin/exam-management":"exam-management",
             }
             if route_path=="/admin" or route_path in admin_sections:
-                sess=self._auth(req,"admin")
+                sess=self._auth(req)
+                if sess.get("role") not in {"admin","teacher"}:
+                    raise ClientError(403,"Administrator or assigned Teacher access is required.")
                 section=admin_sections.get(route_path, req.query.get("section", ["dashboard"])[0])
+                if sess.get("role")=="teacher":
+                    if route_path not in {"/admin", "/admin/exam-management"}:
+                        raise ClientError(403,"Teachers can access only assigned code results.")
+                    section="exam-management"
                 if section in {"settings", "distribution"}:
                     section="exam"
                 allowed={"dashboard","monitor","notifications","exam","exams","accounts","submissions","server","admins","exam-management"}
                 if section not in allowed: section="dashboard"
                 tab=req.query.get("tab", ["questions"])[0]
                 if tab not in {"questions","papers","results"}: tab="questions"
+                if sess.get("role")=="teacher": tab="results"
                 return self._html(self._render("admin.html",session=sess,section=section,tab=tab,exam_id=req.query.get("id",[""])[0],exam_files=list_exam_files(),settings=read_json("settings.json"),monitoring=monitoring_snapshot()))
             if path=="/admin/accounts-template.txt":
                 self._auth(req,"admin")
@@ -491,11 +507,81 @@ class Handler(BaseHTTPRequestHandler):
                 student_ids=req.query.get("student_id",[]); question_ids=req.query.get("question_id",[])
                 return self._json(general_exams.get_exam_results(exam_id,student_id=student_ids[0] if student_ids else None,question_id=question_ids[0] if question_ids else None))
             if path=="/api/admin/code-results":
-                self._auth(req,"admin")
+                sess=self._auth(req)
                 exam_ids=req.query.get("exam_id",[])
-                if not exam_ids or not exam_ids[0]: raise ClientError(400,"exam_id is required.")
+                if not exam_ids or not exam_ids[0]:
+                    try: return self._json({"exams":exam_access.list_accessible_result_exams(sess.get("user_id"),sess.get("role"))})
+                    except exam_access.ExamAccessError as e: raise ClientError(e.status,e.detail)
+                self._exam_staff(req,exam_ids[0])
                 student_ids=req.query.get("student_id",[]); question_ids=req.query.get("question_id",[])
-                return self._json(get_admin_code_results(exam_ids[0],student_id=student_ids[0] if student_ids else None,question_id=question_ids[0] if question_ids else None))
+                base=get_admin_code_results(exam_ids[0],student_id=student_ids[0] if student_ids else None,question_id=question_ids[0] if question_ids else None)
+                roster=general_exams.get_exam_results(exam_ids[0],student_id=student_ids[0] if student_ids else None,question_id=question_ids[0] if question_ids else None)
+                base["matrix"]=roster.get("matrix",[])
+                base["warnings"]=roster.get("warnings",[])
+                resolved=manual_grading.results_for_exam(exam_ids[0])
+                if student_ids:
+                    resolved["results"]=[row for row in resolved["results"] if row.get("student_id")==student_ids[0]]
+                if question_ids:
+                    for item in base.get("matrix",[]):
+                        item["cells"]=[cell for cell in item.get("cells",[]) if cell.get("question_id")==question_ids[0]]
+                    for row in resolved["results"]:
+                        row["questions"]=[q for q in row.get("questions",[]) if q.get("question_id")==question_ids[0]]
+                by_student={row["student_id"]:row for row in resolved["results"]}
+                for item in base.get("matrix",[]):
+                    current=by_student.get(item.get("student_id"))
+                    item["total_score"]=current.get("final_score") if current and current.get("complete") else None
+                    item["total_points"]=current.get("total_points") if current else item.get("total_points")
+                    cells={q.get("question_id"):q for q in current.get("questions",[])} if current else {}
+                    for cell in item.get("cells",[]):
+                        resolved_cell=cells.get(cell.get("question_id"))
+                        if resolved_cell:
+                            cell.update({"score":resolved_cell.get("final_score"),"automatic_score":resolved_cell.get("automatic_score"),
+                                         "manual_score":resolved_cell.get("manual_score"),"manual_status":resolved_cell.get("manual_status"),
+                                         "submission_id":resolved_cell.get("submission_id"),"status":resolved_cell.get("grading_status")})
+                if sess.get("role")=="teacher":
+                    def visible_checks(items):
+                        return [item for item in items if item.get("is_visible") is True]
+                    for submission in base.get("submissions",[]):
+                        if isinstance(submission.get("results"),list):
+                            submission["results"]=visible_checks(submission["results"])
+                        for revision in submission.get("grading_history",[]):
+                            if isinstance(revision.get("results"),list):
+                                revision["results"]=visible_checks(revision["results"])
+                    for result_row in resolved["results"]:
+                        for question_result in result_row.get("questions",[]):
+                            submission=question_result.get("submission")
+                            if submission and isinstance(submission.get("results"),list):
+                                submission["results"]=visible_checks(submission["results"])
+                release=read_json("exam_result_releases.json").get(base.get("release_id"),{})
+                return self._json({**base,"resolved_results":resolved["results"],"result_release":deepcopy(release)})
+            if path.startswith("/api/admin/code-results/") and path.endswith("/export.xlsx"):
+                exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/export.xlsx")].strip("/"))
+                if not exam_id or "/" in exam_id: raise ClientError(404,"Code exam was not found")
+                self._exam_staff(req,exam_id)
+                try:
+                    workbook, title=xlsx_export.build_exam_results_xlsx(exam_id)
+                except xlsx_export.XLSXExportError as exc:
+                    raise ClientError(exc.status,exc.detail)
+                except manual_grading.ManualGradingError as exc:
+                    raise ClientError(exc.status,exc.detail)
+                filename=xlsx_export.safe_results_filename(title)
+                return self._send(200,workbook,xlsx_export.XLSX_MIME_TYPE,{
+                    "Content-Disposition":attachment_filename_header(filename),
+                })
+            if path.startswith("/api/admin/code-results/") and path.endswith("/legacy-mapping-review"):
+                exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/legacy-mapping-review")].strip("/"))
+                sess=self._exam_staff(req,exam_id)
+                try: rows=exam_access.mapping_review(exam_id)
+                except exam_access.ExamAccessError as e: raise ClientError(e.status,e.detail)
+                if sess.get("role")=="teacher":
+                    for row in rows:
+                        for candidate in row.get("candidates",[]):
+                            if isinstance(candidate.get("results"),list):
+                                candidate["results"]=[item for item in candidate["results"] if item.get("is_visible") is True]
+                            for revision in candidate.get("grading_history",[]):
+                                if isinstance(revision.get("results"),list):
+                                    revision["results"]=[item for item in revision["results"] if item.get("is_visible") is True]
+                return self._json({"exam_id":exam_id,"unresolved":rows})
             if path=="/api/admin/server-info":
                 self._auth(req,"admin"); addresses=self._lan_addresses(); scheme="https" if (os.getenv("CSS_TLS_CERT") and os.getenv("CSS_TLS_KEY")) else "http"
                 return self._json({"addresses":sorted(addresses),"current_url":f"{scheme}://{self.headers.get('host',f'127.0.0.1:{PORT}')}","port":PORT,"scheme":scheme})
@@ -578,6 +664,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            check_origin(self)
             body,req=self._parse_body(); path=req.path; f=req.form; sess=None
             if path=="/login":
                 username=f.get("username","").strip(); password=f.get("password",""); ip=client_ip(req); key=username.casefold()
@@ -585,8 +672,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not allowed:
                     audit("auth.login_locked",username,ip,{"retry_after_seconds":seconds}); return self._html(self._render("login.html",error=f"Tài khoản tạm khóa. Vui lòng thử lại sau {max(1,seconds//60+1)} phút."),429)
                 admins,students=read_json("admins.json"),read_json("students.json")
-                role="admin" if username in admins else "student" if username in students else None
-                record=admins.get(username) if role=="admin" else students.get(username) if role=="student" else None
+                role=admins.get(username,{}).get("role","admin") if username in admins else "student" if username in students else None
+                record=admins.get(username) if role in {"admin","teacher"} else students.get(username) if role=="student" else None
                 if not record or not record.get("active",True) or not verify_password(password,record.get("password_hash")):
                     seconds=record_login_failure(key); audit("auth.login_failed",username,ip,{"lockout_seconds":seconds}); msg="Thông tin đăng nhập không đúng."
                     if seconds: msg += " Đã khóa tạm trong 15 phút sau 3 lần sai."
@@ -599,11 +686,50 @@ class Handler(BaseHTTPRequestHandler):
                 token=new_session(username,role,ip,self.headers.get("user-agent",""))
                 if role=="student":
                     students[username]["last_ip"]=ip; students[username]["last_seen"]=utc_now(); write_json("students.json",students)
-                audit("auth.login_success",username,ip,{"role":role}); return self._redirect("/admin" if role=="admin" else "/",cookie=token)
+                audit("auth.login_success",username,ip,{"role":role}); return self._redirect("/admin" if role in {"admin","teacher"} else "/",cookie=token)
             if path=="/logout":
                 sess=get_session(req)
                 if sess: logout_session(sess["token"]); audit("auth.logout",sess["user_id"],client_ip(req),{})
                 return self._redirect("/login",clear_cookie=True)
+            if path.startswith("/api/admin/exam-teachers/"):
+                sess=self._auth(req,"admin")
+                exam_id=urllib.parse.unquote(path[len("/api/admin/exam-teachers/"):].strip("/"))
+                if not exam_id or "/" in exam_id: raise ClientError(404,"Code exam was not found.")
+                payload=self._json_body(req)
+                try: teachers=exam_access.set_exam_teachers(exam_id,payload.get("teacher_ids"),sess["user_id"],client_ip(req))
+                except exam_access.ExamAccessError as e: raise ClientError(e.status,e.detail)
+                return self._json({"ok":True,"exam_id":exam_id,"teacher_ids":teachers})
+            if path.startswith("/api/admin/code-results/") and path.endswith("/manual-grade"):
+                exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/manual-grade")].strip("/"))
+                if not exam_id or "/" in exam_id: raise ClientError(404,"Code exam was not found.")
+                sess=self._exam_staff(req,exam_id); payload=self._json_body(req)
+                try:
+                    result=manual_grading.record_manual_grade(exam_id,payload.get("student_id"),payload.get("question_id"),
+                                                              payload.get("score"),payload.get("feedback", ""),
+                                                              sess["user_id"],client_ip(req),payload.get("submission_id"))
+                except manual_grading.ManualGradingError as e: raise ClientError(e.status,e.detail)
+                return self._json({"ok":True,"manual_grade":result})
+            if path.startswith("/api/admin/code-results/") and path.endswith("/release"):
+                exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/release")].strip("/"))
+                if not exam_id or "/" in exam_id: raise ClientError(404,"Code exam was not found.")
+                sess=self._exam_staff(req,exam_id)
+                try: result=manual_grading.release_exam_results(exam_id,sess["user_id"],client_ip(req))
+                except manual_grading.ManualGradingError as e: raise ClientError(e.status,e.detail)
+                return self._json({"ok":True,"release":result})
+            if path.startswith("/api/admin/code-results/") and path.endswith("/legacy-mapping-preview"):
+                exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/legacy-mapping-preview")].strip("/"))
+                if not exam_id or "/" in exam_id: raise ClientError(404,"Code exam was not found.")
+                self._exam_staff(req,exam_id); payload=self._json_body(req)
+                try: preview=exam_access.preview_official_mapping(exam_id,payload.get("student_id"),payload.get("question_id"),payload.get("submission_id"),payload.get("justification"))
+                except exam_access.ExamAccessError as e: raise ClientError(e.status,e.detail)
+                return self._json({"ok":True,"preview":preview})
+            if path.startswith("/api/admin/code-results/") and path.endswith("/legacy-mapping"):
+                exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/legacy-mapping")].strip("/"))
+                if not exam_id or "/" in exam_id: raise ClientError(404,"Code exam was not found.")
+                sess=self._exam_staff(req,exam_id); payload=self._json_body(req)
+                try: mapping=exam_access.apply_official_mapping(exam_id,payload.get("student_id"),payload.get("question_id"),payload.get("submission_id"),payload.get("justification"),sess["user_id"],client_ip(req))
+                except exam_access.ExamAccessError as e: raise ClientError(e.status,e.detail)
+                return self._json({"ok":True,"mapping":mapping})
             if path=="/api/admin/questions":
                 sess=self._auth(req,"admin"); payload=self._json_body(req)
                 question=create_question(payload,sess["user_id"],client_ip(req))
@@ -1029,10 +1155,12 @@ class Handler(BaseHTTPRequestHandler):
                 sess=self._auth(req,"admin"); username=f.get("username","").strip(); password=f.get("password","")
                 if not username or len(username)>80 or not all(c.isalnum() or c in "._-@" for c in username): raise ClientError(400,"Tên Admin không hợp lệ.")
                 if len(password)<10 or len(password)>200: raise ClientError(400,"Mật khẩu Admin phải dài ít nhất 10 ký tự.")
+                account_role=f.get("role","admin").strip()
+                if account_role not in {"admin","teacher"}: raise ClientError(400,"Role must be admin or teacher.")
                 admins=read_json("admins.json")
                 if username in admins or username in read_json("students.json"): raise ClientError(409,"Tên tài khoản đã tồn tại.")
-                admins[username]={"username":username,"password_hash":hash_password(password),"active":True,"created_at":utc_now(),"created_by":sess["user_id"]}; write_json("admins.json",admins); audit("admin.admin_created",sess["user_id"],client_ip(req),{"new_admin":username})
-                return self._json({"ok":True,"username":username})
+                admins[username]={"username":username,"role":account_role,"password_hash":hash_password(password),"active":True,"created_at":utc_now(),"created_by":sess["user_id"]}; write_json("admins.json",admins); audit("admin.admin_created",sess["user_id"],client_ip(req),{"new_admin":username,"role":account_role})
+                return self._json({"ok":True,"username":username,"role":account_role})
             return self._json({"detail":"Không tìm thấy endpoint."},404)
         except (ClientError, SecurityError, CodeExamError, QuestionError, PaperError, ExamError, PracticeError) as e: return self._handle_error(e)
         except Exception:
@@ -1040,6 +1168,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         try:
+            check_origin(self)
             req=self._request(); path=req.path
             if path.startswith("/api/student/practice/progress/"):
                 sess=self._practice_student(req)
@@ -1075,9 +1204,12 @@ class Handler(BaseHTTPRequestHandler):
         return addresses
 
 def main():
+    process_lock = SingleProcessLock(DATA_DIR / ".server.lock")
+    process_lock.acquire()
     for directory in (EXAM_DIR, UPLOAD_DIR, STATIC_DIR, TEMPLATE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
     initialize()
+    exam_completion.recover_interrupted_attempts()
     jdk = None
     if os.name == "nt":
         try:
@@ -1106,6 +1238,9 @@ def main():
     threading.Thread(target=deadlines,name="exam-deadlines",daemon=True).start()
     try: server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt: print("\nStopping server...")
-    finally: deadline_stop.set(); server.server_close()
+    finally:
+        deadline_stop.set()
+        server.server_close()
+        process_lock.release()
 
 if __name__=="__main__": main()

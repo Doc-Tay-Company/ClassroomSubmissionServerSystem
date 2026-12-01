@@ -13,6 +13,7 @@ import threading
 import unittest
 import io
 import zipfile
+from xml.etree import ElementTree as ET
 from unittest.mock import Mock, patch
 import urllib.parse
 
@@ -28,7 +29,7 @@ storage.LOG_DIR = _TEST_DATA_ROOT / "logs"
 storage.DATA_DIR.mkdir(parents=True, exist_ok=True)
 storage.LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-from app import code_exams, exams as exam_service, general_exams, main
+from app import code_exams, exams as exam_service, general_exams, main, manual_grading
 from app.security import new_session
 from app.java_runner import JDKConfigurationError
 
@@ -132,6 +133,10 @@ class CodeApiTests(unittest.TestCase):
             "questions.json": {},
             "code_exams.json": {},
             "code_submissions.json": {},
+            "code_attempts.json": {"attempts": {}},
+            "manual_grades.json": {"revisions": []},
+            "exam_result_releases.json": {},
+            "exam_teacher_assignments.json": {},
             "code_runs.json": [],
             "sessions.json": {},
             "login_attempts.json": {},
@@ -140,7 +145,7 @@ class CodeApiTests(unittest.TestCase):
         self.admin_cookie = new_session("admin-1", "admin", "127.0.0.1", "test")
         self.student_cookie = new_session("student-1", "student", "127.0.0.1", "test")
 
-    def request(self, method, path, *, cookie=None, payload=None, raw_body=None, content_type=None, parse_json=True):
+    def request(self, method, path, *, cookie=None, payload=None, raw_body=None, content_type=None, parse_json=True, extra_headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         headers = {}
         if cookie:
@@ -150,13 +155,37 @@ class CodeApiTests(unittest.TestCase):
             content_type = "application/json"
         if raw_body is not None:
             headers["Content-Type"] = content_type or "application/octet-stream"
+        headers.update(extra_headers or {})
         connection.request(method, path, body=raw_body, headers=headers)
         response = connection.getresponse()
         raw = response.read()
         status = response.status
+        self._last_response_headers = {key: value for key, value in response.getheaders()}
         connection.close()
         parsed = json.loads(raw.decode("utf-8")) if raw and parse_json else raw
         return status, parsed
+
+    def test_cross_origin_mutations_are_rejected_for_post_and_delete(self):
+        headers = {"Origin": "http://evil.example"}
+        before = storage.read_json("students.json")
+
+        status, response = self.request(
+            "POST",
+            "/api/admin/accounts/import",
+            cookie=self.admin_cookie,
+            payload={"pasted_text": "attacker|2000-01-01|Injected"},
+            extra_headers=headers,
+        )
+        self.assertEqual(status, 403, response)
+        self.assertEqual(storage.read_json("students.json"), before)
+
+        status, response = self.request(
+            "DELETE",
+            "/api/student/practice/progress/question-1",
+            cookie=self.student_cookie,
+            extra_headers=headers,
+        )
+        self.assertEqual(status, 403, response)
 
     def create_general_code_exam(self, *, duration=60, participants=None, title="Timing test exam"):
         participants = participants or ["student1"]
@@ -957,8 +986,8 @@ class CodeApiTests(unittest.TestCase):
             )
         self.assertEqual(status, 200, result)
         self.assertTrue(result["all_questions_submitted"])
-        self.assertEqual(result["exam_score"], 20)
-        self.assertEqual(result["exam_total_points"], 20)
+        self.assertNotIn("exam_score", result)
+        self.assertNotIn("score", json.dumps(result["submissions"]))
         self.assertEqual(len(result["submissions"]), 2)
         self.assertEqual([item["question_id"] for item in result["submissions"]], ["first-question", "second-question"])
         self.assertEqual(execute.call_count, 2)
@@ -976,7 +1005,7 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(status, 200, repeated)
         self.assertTrue(repeated["all_questions_submitted"])
         self.assertEqual(repeated["submissions"], [])
-        self.assertEqual(sorted(repeated["skipped_question_ids"]), ["first-question", "second-question"])
+        self.assertEqual(repeated["skipped_question_ids"], [])
         execute_again.assert_not_called()
 
     def test_bulk_submit_requires_every_question_and_hides_scores(self):
@@ -1042,8 +1071,8 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual([item["question_id"] for item in result["submissions"]], ["second-question"])
         self.assertEqual(result["skipped_question_ids"], ["first-question"])
-        self.assertTrue(result["all_questions_submitted"])
-        self.assertEqual(result["exam_score"], 20)
+        self.assertFalse(result["all_questions_submitted"])
+        self.assertNotIn("exam_score", result)
         self.assertEqual(execute.call_count, 1)
         records = storage.read_json("code_submissions.json")["student-1"]
         self.assertEqual(
@@ -1051,6 +1080,9 @@ class CodeApiTests(unittest.TestCase):
             ["first-question", "second-question"],
         )
         self.assertEqual(storage.read_json("assignments.json")["student-1"]["status"], "submitted")
+        status, review = self.request("GET", f"/api/admin/code-results/{created['id']}/legacy-mapping-review", cookie=self.admin_cookie)
+        self.assertEqual(status, 200, review)
+        self.assertEqual(review["unresolved"][0]["question_id"], "first-question")
 
     def test_completed_result_route_authorization_disclosure_and_home_confirmation(self):
         self.create_started_code_exam()
@@ -1067,6 +1099,9 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertTrue(result['finalized'])
         path = '/student/results?exam_id=' + exam_id
+        self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 403)
+        status, release = self.request('POST', f'/api/admin/code-results/{exam_id}/release', cookie=self.admin_cookie, payload={})
+        self.assertEqual(status, 200, release)
         status, page = self.request('GET', path, cookie=self.student_cookie, parse_json=False)
         self.assertEqual(status, 200, page)
         html = page.decode('utf-8')
@@ -1082,14 +1117,124 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(self.request('GET', path, cookie=other, parse_json=False)[0], 404)
         self.assertIn(self.request('GET', path, parse_json=False)[0], (302, 401))
         storage.update_json('code_exams.json', lambda exams: exams[exam_id].update(show_final_score_immediately=False))
-        self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 403)
-        status, home = self.request('GET', '/?view=home', cookie=self.student_cookie, parse_json=False)
-        self.assertNotIn('Xem k岷縯 qu岷?chi ti岷縯', home.decode('utf-8'))
+        self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 200)
         storage.update_json('code_exams.json', lambda exams: exams[exam_id].pop('show_final_score_immediately'))
-        self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 403)
+        self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 200)
         status, snapshot = self.request('GET', '/api/student/code-exam', cookie=self.student_cookie)
         self.assertEqual(status, 200, snapshot)
         self.assertFalse(snapshot['show_final_score_immediately'])
+
+    def test_exam_teacher_scope_manual_override_and_release_api(self):
+        self.create_started_code_exam()
+        exam_id = storage.read_json("assignments.json")["student-1"]["code_exam_id"]
+        storage.update_json("admins.json", lambda admins: admins.update({
+            "teacher-1": {"active": True, "role": "teacher"},
+            "teacher-2": {"active": True, "role": "teacher"},
+        }))
+        teacher_cookie = new_session("teacher-1", "teacher", "127.0.0.1", "test")
+        other_teacher_cookie = new_session("teacher-2", "teacher", "127.0.0.1", "test")
+        status, page = self.request("GET", "/admin?section=exam-management&tab=results", cookie=teacher_cookie, parse_json=False)
+        self.assertEqual(status, 200)
+        self.assertIn(b"TEACHER", page)
+        self.assertIn(b"code-results-view", page)
+        status, student_page = self.request("GET", "/admin?section=exam-management&tab=results", cookie=self.student_cookie, parse_json=False)
+        self.assertEqual(status, 403, student_page)
+        status, denied_page = self.request("GET", "/admin/accounts", cookie=teacher_cookie, parse_json=False)
+        self.assertEqual(status, 403, denied_page)
+        status, exam_list = self.request("GET", "/api/admin/code-results", cookie=teacher_cookie)
+        self.assertEqual(status, 200, exam_list)
+        self.assertEqual(exam_list["exams"], [])
+        status, denied = self.request("GET", f"/api/admin/code-results?exam_id={exam_id}", cookie=teacher_cookie)
+        self.assertEqual(status, 403, denied)
+        status, assigned = self.request("POST", f"/api/admin/exam-teachers/{exam_id}", cookie=self.admin_cookie,
+                                        payload={"teacher_ids": ["teacher-1"]})
+        self.assertEqual(status, 200, assigned)
+        status, exam_list = self.request("GET", "/api/admin/code-results", cookie=teacher_cookie)
+        self.assertEqual(status, 200, exam_list)
+        self.assertEqual([item["id"] for item in exam_list["exams"]], [exam_id])
+        status, denied = self.request("GET", f"/api/admin/code-results?exam_id={exam_id}", cookie=other_teacher_cookie)
+        self.assertEqual(status, 403, denied)
+        with patch("app.code_exams.execute_question", return_value=_execution()):
+            status, submitted = self.request("POST", "/api/student/code/submit-exam", cookie=self.student_cookie,
+                                             payload={"answers": {"echo-question": _SAMPLE_SOURCE}})
+        self.assertEqual(status, 200, submitted)
+        status, results = self.request("GET", f"/api/admin/code-results?exam_id={exam_id}", cookie=teacher_cookie)
+        self.assertEqual(status, 200, results)
+        self.assertEqual([item["id"] for item in results["submissions"][0]["results"]], ["visible"])
+        self.assertNotIn("hidden", json.dumps(results["submissions"][0]["results"]))
+        self.assertNotIn("hidden", json.dumps(results["resolved_results"][0]["questions"][0]["submission"]["results"]))
+        resolved = results["resolved_results"][0]["questions"][0]
+        self.assertEqual(resolved["automatic_score"], 10)
+        attempt_store = storage.read_json("code_attempts.json")
+        official_ids = dict(attempt_store["attempts"]["student-1"][exam_id]["official_submission_ids"])
+        attempt_store["attempts"]["student-1"][exam_id]["official_submission_ids"] = {}
+        storage.write_json("code_attempts.json", attempt_store)
+        status, mapping_review = self.request("GET", f"/api/admin/code-results/{exam_id}/legacy-mapping-review", cookie=teacher_cookie)
+        self.assertEqual(status, 200, mapping_review)
+        self.assertNotIn("hidden", json.dumps(mapping_review["unresolved"]))
+        attempt_store = storage.read_json("code_attempts.json")
+        attempt_store["attempts"]["student-1"][exam_id]["official_submission_ids"] = official_ids
+        storage.write_json("code_attempts.json", attempt_store)
+        status, graded = self.request("POST", f"/api/admin/code-results/{exam_id}/manual-grade", cookie=teacher_cookie,
+                                      payload={"student_id": "student-1", "question_id": "echo-question", "submission_id": resolved["submission_id"], "score": 0, "feedback": "Reviewed"})
+        self.assertEqual(status, 200, graded)
+        self.assertEqual(graded["manual_grade"]["score"], "0")
+        status, stale = self.request("POST", f"/api/admin/code-results/{exam_id}/manual-grade", cookie=teacher_cookie,
+                                     payload={"student_id": "student-1", "question_id": "echo-question", "submission_id": "stale-id", "score": 4, "feedback": ""})
+        self.assertEqual(status, 409, stale)
+        status, release = self.request("POST", f"/api/admin/code-results/{exam_id}/release", cookie=teacher_cookie, payload={})
+        self.assertEqual(status, 200, release)
+        status, page = self.request("GET", f"/student/results?exam_id={exam_id}", cookie=self.student_cookie, parse_json=False)
+        self.assertEqual(status, 200, page)
+        self.assertIn("0 / 10", page.decode("utf-8"))
+
+    def test_xlsx_export_resolver_data_and_teacher_scope(self):
+        exam_id = self.create_started_code_exam()
+        storage.update_json("admins.json", lambda admins: admins.update({
+            "teacher-1": {"active": True, "role": "teacher"},
+            "teacher-2": {"active": True, "role": "teacher"},
+        }))
+        storage.update_json("students.json", lambda students: students["student-1"].update({"full_name": "Nguyễn An"}))
+        storage.update_json("exam_teacher_assignments.json", lambda assignments: assignments.update({exam_id: ["teacher-1"]}))
+        teacher_cookie = new_session("teacher-1", "teacher", "127.0.0.1", "test")
+        other_teacher_cookie = new_session("teacher-2", "teacher", "127.0.0.1", "test")
+        with patch("app.code_exams.execute_question", return_value=_execution()):
+            status, submitted = self.request("POST", "/api/student/code/submit-exam", cookie=self.student_cookie,
+                                             payload={"answers": {"echo-question": _SAMPLE_SOURCE}})
+        self.assertEqual(status, 200, submitted)
+        manual_grading.record_manual_grade(exam_id, "student-1", "echo-question", 0, "Reviewed", "teacher-1", "127.0.0.1")
+
+        status, denied_student = self.request("GET", f"/api/admin/code-results/{exam_id}/export.xlsx",
+                                              cookie=self.student_cookie, parse_json=False)
+        self.assertEqual(status, 403, denied_student)
+        status, denied_teacher = self.request("GET", f"/api/admin/code-results/{exam_id}/export.xlsx",
+                                              cookie=other_teacher_cookie, parse_json=False)
+        self.assertEqual(status, 403, denied_teacher)
+
+        status, workbook = self.request("GET", f"/api/admin/code-results/{exam_id}/export.xlsx",
+                                        cookie=teacher_cookie, parse_json=False)
+        self.assertEqual(status, 200)
+        response_headers = self._last_response_headers
+        self.assertEqual(response_headers["Content-Type"], main.xlsx_export.XLSX_MIME_TYPE)
+        self.assertIn("attachment; filename=", response_headers["Content-Disposition"])
+        self.assertIn("filename*=UTF-8''", response_headers["Content-Disposition"])
+        with zipfile.ZipFile(io.BytesIO(workbook)) as archive:
+            self.assertIsNone(archive.testzip())
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            namespace = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+            def value(reference):
+                cell = sheet.find(f".//{namespace}c[@r='{reference}']")
+                if cell is None:
+                    return None
+                node = cell.find(f"{namespace}v")
+                if node is None:
+                    node = cell.find(f".//{namespace}t")
+                return node.text if node is not None else None
+            self.assertEqual(value("J9"), "10")
+            self.assertEqual(value("K9"), "0")
+            self.assertEqual(value("L9"), "0")
+            self.assertEqual(value("O9"), "0")
+            self.assertEqual(value("Q9"), "Not released")
 
     def test_teacher_end_during_whole_exam_grading_preserves_finalization(self):
         self.create_started_code_exam()
@@ -1898,7 +2043,7 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(status, 409, rejected)
         execute.assert_not_called()
 
-    def test_student_score_can_be_revealed_after_each_submission(self):
+    def test_legacy_immediate_score_flag_does_not_bypass_exam_release(self):
         question = {
             "id": "echo-question",
             "title": "Echo",
@@ -1948,8 +2093,8 @@ class CodeApiTests(unittest.TestCase):
                 payload={"question_id": "echo-question", "source_code": "print(input())\n"},
             )
         self.assertEqual(status, 201, result)
-        self.assertEqual(result["submission"]["score"], 10)
-        self.assertEqual(result["submission"]["exam_score"], 10)
+        self.assertNotIn("score", result["submission"])
+        self.assertNotIn("exam_score", result["submission"])
         self.assertNotIn("secret-expected", json.dumps(result))
 
     def test_submission_list_resolves_exam_by_release_and_numbers_attempts_per_release(self):

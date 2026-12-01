@@ -459,7 +459,7 @@ def get_student_code_exam(student_id: str) -> dict:
         or bool(assignment.get("forced_submit"))
         or expired
     )
-    reveal = exam.get("show_final_score_immediately") is True
+    reveal = bool(read_json("exam_result_releases.json").get(exam.get("release_id"), {}).get("released_at"))
     student_records = [
         item
         for item in read_json("code_submissions.json").get(student_id, [])
@@ -822,8 +822,8 @@ def run_pretest(student_id: str, question_id: str, source_code: str, ip: str) ->
     }
 
 
-def _reserve_submission(student_id: str, exam: dict, question: dict, source_code: str, source_hash: str, ip: str) -> dict:
-    submission_id = uuid.uuid4().hex
+def _reserve_submission(student_id: str, exam: dict, question: dict, source_code: str, source_hash: str, ip: str, *, submission_id: str | None = None) -> dict:
+    submission_id = submission_id or uuid.uuid4().hex
     record = {
         "id": submission_id,
         "exam_id": exam["id"],
@@ -849,6 +849,15 @@ def _reserve_submission(student_id: str, exam: dict, question: dict, source_code
 
     def reserve(submissions):
         student_records = submissions.setdefault(student_id, [])
+        existing_id = next((item for item in student_records if item.get("id") == submission_id), None)
+        if existing_id:
+            if (existing_id.get("exam_id") != exam["id"]
+                    or existing_id.get("release_id") != exam["release_id"]
+                    or existing_id.get("question_id") != question["question_id"]
+                    or existing_id.get("source_sha256") != source_hash):
+                raise CodeExamError("Submission reservation id conflicts with existing data", 409)
+            record.update(deepcopy(existing_id))
+            return
         matching = [
             item
             for item in student_records
@@ -1148,7 +1157,7 @@ def execute_reserved_submission(student_id, exam, question, record, source_code,
             "tests": [],
         }
     completed = _complete_submission(student_id, record["id"], question, execution, ip)
-    reveal = exam.get("show_final_score_immediately", False)
+    reveal = bool(read_json("exam_result_releases.json").get(exam.get("release_id"), {}).get("released_at"))
     reveal_exam = reveal and completed.get("all_questions_submitted")
     return _public_submission(completed, reveal_score=reveal, reveal_exam_score=reveal_exam), completed["status"] != "error"
 
@@ -1173,12 +1182,13 @@ def get_student_submission(student_id: str, question_id: str) -> dict:
     ]
     if not matching:
         raise CodeExamError("No submission was found for this question", 404)
-    latest = matching[-1]
-    reveal = exam.get("show_final_score_immediately") is True
-    reveal_exam = reveal and (
-        latest.get("all_questions_submitted") or exam.get("status") == "ended"
-    )
-    return _public_submission(latest, reveal_score=reveal, reveal_exam_score=reveal_exam)
+    attempt = read_json("code_attempts.json", {"attempts": {}}).get("attempts", {}).get(student_id, {}).get(exam["id"], {})
+    official_id = attempt.get("official_submission_ids", {}).get(question_id)
+    selected = next((item for item in matching if item.get("id") == official_id), None)
+    current = selected or matching[-1]
+    reveal = bool(read_json("exam_result_releases.json").get(exam.get("release_id"), {}).get("released_at"))
+    reveal_exam = reveal and current.get("all_questions_submitted")
+    return _public_submission(current, reveal_score=reveal, reveal_exam_score=reveal_exam)
 
 
 def release_student_exam_scores(release_id: str) -> None:

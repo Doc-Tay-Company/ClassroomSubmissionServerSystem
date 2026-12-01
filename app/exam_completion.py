@@ -5,6 +5,7 @@ sweep does not accept fresh answers from a late/disconnected client.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+import uuid
 from . import code_exams as ce
 from .submissions import zip_submission_eligibility
 from .storage import read_json, write_json, transaction, utc_now, audit
@@ -87,39 +88,39 @@ def completion_state(sid):
     record = _store().get('attempts', {}).get(sid, {}).get(exam_id, {})
     finalized = bool(record.get('finalized_at') or assignment.get('finalized_at') or (assignment.get('status') == 'submitted' and not exam_id))
     exam = ce.get_code_exam(exam_id) if exam_id else None
-    if not finalized and exam and assignment.get('status') == 'submitted':
-        graded_ids = {item.get('question_id') for item in read_json('code_submissions.json').get(sid, [])
-                      if item.get('exam_id') == exam_id and item.get('release_id') == exam.get('release_id') and item.get('status') == 'graded'}
-        finalized = all(q['question_id'] in graded_ids for q in exam['questions'])
     return {'finalized': finalized, 'exam_id': exam_id, 'reason': record.get('reason') or assignment.get('finalization_reason'),
-            'result_available': bool(finalized and exam and exam.get('show_final_score_immediately') is True)}
+            'result_available': bool(finalized and exam and read_json('exam_result_releases.json').get(exam.get('release_id'), {}).get('released_at'))}
 
 
 def _summary(sid, exam, record):
     records = read_json('code_submissions.json').get(sid, [])
-    latest = {item['question_id']: item for item in records if item.get('exam_id') == exam['id'] and item.get('release_id') == exam['release_id']}
-    all_graded = all(latest.get(q['question_id'], {}).get('status') == 'graded' for q in exam['questions'])
-    reveal = exam.get('show_final_score_immediately') is True
+    by_id = {item.get('id'): item for item in records}
+    selected = record.get('official_submission_ids', {})
+    unanswered = set(record.get('unanswered_question_ids', []))
+    official = {q['question_id']: by_id.get(selected.get(q['question_id'])) for q in exam['questions']}
+    all_submitted = all(bool(official.get(q['question_id'])) for q in exam['questions'])
+    results_ready = all((official.get(q['question_id']) or {}).get('status') == 'graded' or q['question_id'] in unanswered for q in exam['questions'])
+    reveal = bool(read_json('exam_result_releases.json').get(exam.get('release_id'), {}).get('released_at'))
     progress = []
     for q in exam['questions']:
-        item = latest.get(q['question_id'])
-        entry = {'question_id': q['question_id'], 'submitted': bool(item), 'status': item.get('status') if item else 'unanswered'}
+        item = official.get(q['question_id'])
+        entry = {'question_id': q['question_id'], 'submitted': bool(item), 'status': item.get('status') if item else ('unanswered' if q['question_id'] in unanswered else 'unresolved')}
         if reveal and item and item.get('status') == 'graded': entry.update(score=item.get('score'), total_points=item.get('total_points'))
         progress.append(entry)
-    result = {'ok': True, 'finalized': True, 'all_questions_submitted': all_graded,
-              'grading_pending': any(item.get('status') == 'grading' for item in latest.values()),
-              'submissions': [], 'skipped_question_ids': list(latest), 'progress': progress,
+    result = {'ok': True, 'finalized': True, 'all_questions_submitted': all_submitted,
+              'grading_pending': not results_ready,
+              'submissions': [], 'skipped_question_ids': [q['question_id'] for q in exam['questions'] if not selected.get(q['question_id'])], 'progress': progress,
               'exam_total_points': sum(float(q['total_points']) for q in exam['questions']),
               'finalized_at': record.get('finalized_at'), 'reason': record.get('reason')}
-    if reveal and all(item.get('status') == 'graded' for item in latest.values()):
+    if reveal and results_ready:
         # Same aggregation/missing-answer policy as code_exams._refresh_exam_score.
-        total = ce.grade_exam([{'question_id': q['question_id'], 'score': latest.get(q['question_id'], {}).get('score', 0),
+        total = ce.grade_exam([{'question_id': q['question_id'], 'score': official.get(q['question_id']).get('score', 0) if official.get(q['question_id']) else 0,
                                'total_points': q['total_points']} for q in exam['questions']])
         result['exam_score'] = total.score
     return result
 
 
-def finalize_code_attempt(sid, answers=None, ip='server', *, expected_exam_id=None, automatic=False):
+def finalize_code_attempt(sid, answers=None, ip='server', *, expected_exam_id=None, automatic=False, defer_grading=False):
     """Reserve eligible answers once, then use the existing grading pipeline."""
     if not automatic and (not isinstance(answers, dict) or not answers):
         raise ce.CodeExamError('answers must be a non-empty object', 422)
@@ -137,57 +138,100 @@ def finalize_code_attempt(sid, answers=None, ip='server', *, expected_exam_id=No
             record = _record(store, sid, exam)
             if record.get('finalized_at'): return _summary(sid, exam, record)
             reason = _reason(assignment, read_json('settings.json'))
-            if automatic and not reason: return {'ok': False, 'finalized': False}
+            if automatic and not reason and not record.get('finalization_intent'): return {'ok': False, 'finalized': False}
             if not reason: ce._active_context(sid)
             ids = {q['question_id'] for q in exam['questions']}
             if answers is not None and (not isinstance(answers, dict) or set(answers) - ids):
                 raise ce.CodeExamError('answers contains unknown questions', 400)
+            if answers is not None:
+                for source in answers.values():
+                    if not isinstance(source, str):
+                        raise ce.CodeExamError('answers must contain source strings', 422)
+                    if source:
+                        ce._validate_source(source)
             if not automatic and not reason and ids - set(answers):
                 raise ce.CodeExamError('answers must include every question in the exam', 400)
+            intent = record.get('finalization_intent')
             # A late request can trigger recovery, but cannot replace eligible saved work.
             eligible = {qid: entry['source_code'] for qid, entry in record['drafts'].items()}
             if not reason and answers is not None: eligible.update(answers)
             existing = [item for item in read_json('code_submissions.json').get(sid, [])
                         if item.get('exam_id') == exam['id'] and item.get('release_id') == exam['release_id']]
-            latest = {item['question_id']: item for item in existing}
             limit = 1 if exam.get('submission_policy') == 'once' else int(exam.get('max_submissions', 1))
             pending = []
             for q in exam['questions']:
+                if intent:
+                    break
                 qid = q['question_id']
-                if qid in latest and (latest[qid].get('status') in {'grading', 'graded'} or sum(i.get('question_id') == qid for i in existing) >= limit): continue
+                if sum(i.get('question_id') == qid for i in existing) >= limit: continue
                 source = eligible.get(qid, '')
-                if reason and not source.strip(): continue
+                if not source.strip(): continue
                 source_hash = ce._validate_source(source)
                 pending.append((q, source, source_hash))
-            reserved = [(q, source, ce._reserve_submission(sid, exam, q, source, digest, ip)) for q, source, digest in pending]
-            record.update(finalized_at=utc_now(), reason=reason or 'manual',
-                          unanswered_question_ids=[qid for qid in ids if qid not in latest and not any(q['question_id'] == qid for q, _, _ in reserved)])
+            if intent and intent.get('items'):
+                planned = {item.get('question_id'): item for item in intent['items']}
+                pending = [
+                    (q, planned[q['question_id']]['source_code'], planned[q['question_id']]['source_sha256'], planned[q['question_id']]['submission_id'])
+                    for q in exam['questions'] if q['question_id'] in planned
+                ]
+            else:
+                pending = [(q, source, digest, uuid.uuid4().hex) for q, source, digest in pending]
+                record['finalization_intent'] = {
+                    'created_at': utc_now(), 'reason': reason or 'manual',
+                    'items': [{'question_id': q['question_id'], 'submission_id': submission_id,
+                               'source_code': source, 'source_sha256': digest,
+                               'snapshot_version': q.get('snapshot_version', q.get('version', 1))}
+                              for q, source, digest, submission_id in pending],
+                }
+                write_json('code_attempts.json', store)
+            reserved = []
+            for q, source, digest, submission_id in pending:
+                item = ce._reserve_submission(sid, exam, q, source, digest, ip, submission_id=submission_id)
+                reserved.append((q, source, item))
+            official_ids = {q['question_id']: item['id'] for q, _, item in reserved}
+            existing_question_ids = {item.get('question_id') for item in existing}
+            record.update(finalized_at=utc_now(), reason=(intent or record.get('finalization_intent') or {}).get('reason', reason or 'manual'),
+                          official_submission_ids=official_ids,
+                          unanswered_question_ids=[qid for qid in ids if qid not in official_ids and qid not in existing_question_ids])
+            record.pop('finalization_intent', None)
             write_json('code_attempts.json', store)
             assignment.update(status='submitted', finalized_at=record['finalized_at'], submitted_at=record['finalized_at'], finalization_reason=record['reason'])
             write_json('assignments.json', assignments)
-        submissions = [ce.execute_reserved_submission(sid, exam, q, item, source, ip)[0] for q, source, item in reserved]
+        if defer_grading:
+            selected_ids = {item['id'] for _, _, item in reserved}
+            def mark_recovery_required(records):
+                for item in records.get(sid, []):
+                    if item.get('id') in selected_ids and item.get('status') == 'grading':
+                        item.update(status='recovery_required', recovery_required_at=utc_now(),
+                                    recovery_reason='server_restart_or_offline_deadline')
+            from .storage import update_json
+            update_json('code_submissions.json', mark_recovery_required)
+            submissions = [{'submission_id': item['id'], 'question_id': q['question_id'], 'status': 'recovery_required'}
+                           for q, _, item in reserved]
+        else:
+            submissions = [ce.execute_reserved_submission(sid, exam, q, item, source, ip)[0] for q, source, item in reserved]
         result = _summary(sid, exam, record)
         result['submissions'] = submissions
-        result['skipped_question_ids'] = list(latest)
+        result['skipped_question_ids'] = [q['question_id'] for q in exam['questions'] if not record.get('official_submission_ids', {}).get(q['question_id'])]
         audit('code.submit_exam', sid, ip, {
             'exam_id': exam['id'], 'release_id': exam['release_id'], 'reason': record['reason'],
             'question_ids': [q['question_id'] for q in exam['questions']],
             'submission_ids': [item.get('submission_id') for item in submissions],
-            'skipped_question_ids': list(latest), 'all_questions_submitted': result['all_questions_submitted'],
+            'skipped_question_ids': result['skipped_question_ids'], 'all_questions_submitted': result['all_questions_submitted'],
         })
         return result
     finally:
         ce._RUN_SLOTS.release()
 
 
-def finalize_due_attempts(student_id=None):
+def finalize_due_attempts(student_id=None, *, defer_code_execution=False):
     """Server-driven recovery also works when no Student browser is connected."""
     settings = read_json('settings.json')
     for sid, assignment in read_json('assignments.json').items():
         if student_id is not None and sid != student_id: continue
         if not assignment.get('started_at') or assignment.get('finalized_at') or not _reason(assignment, settings): continue
         if assignment.get('code_exam_id'):
-            try: finalize_code_attempt(sid, automatic=True)
+            try: finalize_code_attempt(sid, automatic=True, defer_grading=defer_code_execution)
             except (ce.CodeExamError, OSError, RuntimeError): continue # Retry on the next bounded sweep.
         else:
             # A file never uploaded cannot be recovered or fabricated by the server.
@@ -202,22 +246,59 @@ def finalize_due_attempts(student_id=None):
                 write_json('assignments.json', assignments)
 
 
+def recover_interrupted_attempts():
+    """Finalize offline deadlines without replaying untrusted student code."""
+    # First recover attempts whose selection intent was durable before a crash.
+    store = _store()
+    for sid, exams in store.get('attempts', {}).items():
+        for exam_id, record in exams.items():
+            if not record.get('finalization_intent') or record.get('finalized_at'):
+                continue
+            assignment = read_json('assignments.json').get(sid, {})
+            if assignment.get('code_exam_id') != exam_id:
+                continue
+            try:
+                finalize_code_attempt(sid, automatic=True, defer_grading=True)
+            except (ce.CodeExamError, OSError, RuntimeError):
+                continue
+    # Repair the crash window after the attempt's official mapping was saved
+    # but before the corresponding assignment finalization was persisted.
+    attempt_store = _store().get('attempts', {})
+    for sid, student_attempts in attempt_store.items():
+        for exam_id, record in student_attempts.items():
+            if not record.get('finalized_at'):
+                continue
+            with transaction():
+                assignments = read_json('assignments.json')
+                assignment = assignments.get(sid, {})
+                if (assignment.get('code_exam_id') != exam_id
+                        or assignment.get('release_id') != record.get('release_id')
+                        or not assignment.get('started_at')
+                        or assignment.get('finalized_at')):
+                    continue
+                assignment.update(status='submitted', finalized_at=record['finalized_at'],
+                                  submitted_at=record['finalized_at'],
+                                  finalization_reason=record.get('reason', 'recovered'))
+                write_json('assignments.json', assignments)
+            audit('exam.finalization_assignment_reconciled', 'server', 'server',
+                  {'student_id': sid, 'exam_id': exam_id, 'release_id': record.get('release_id')})
+    # Jobs reserved before a crash are never silently re-executed on restart.
+    def require_operator_retry(submissions):
+        for records in submissions.values():
+            for item in records:
+                if item.get('status') == 'grading':
+                    item.update(status='recovery_required', recovery_required_at=utc_now(),
+                                recovery_reason='server_restart')
+    from .storage import update_json
+    update_json('code_submissions.json', require_operator_retry)
+    # Attempts which expired while the server was down are finalized from their
+    # last server-accepted checkpoint, but their code is not run automatically.
+    finalize_due_attempts(defer_code_execution=True)
+
+
 def student_results(sid, exam_id):
-    exam = ce.get_code_exam(exam_id)
-    if not exam or not exam.get('questions') or exam.get('show_final_score_immediately') is not True:
-        raise ce.CodeExamError('Detailed results are not available', 403)
-    record = _store().get('attempts', {}).get(sid, {}).get(exam_id)
-    records = read_json('code_submissions.json').get(sid, [])
-    if not record or not record.get('finalized_at'):
-        graded = {item.get('question_id'): item for item in records if item.get('exam_id') == exam_id and item.get('release_id') == exam.get('release_id') and item.get('status') == 'graded'}
-        if not all(q['question_id'] in graded for q in exam['questions']): raise ce.CodeExamError('No completed attempt belongs to this Student', 404)
-        record = {'release_id': exam['release_id'], 'finalized_at': max(item.get('submitted_at', '') for item in graded.values()), 'reason': 'manual'}
-    latest = {item['question_id']: item for item in records if item.get('exam_id') == exam_id and item.get('release_id') == record['release_id']}
-    questions = []
-    for q in exam['questions']:
-        item = latest.get(q['question_id'])
-        questions.append({'question_id': q['question_id'], 'title': q['title'], 'total_points': q['total_points'],
-                          'source_code': item.get('source_code', '') if item else '',
-                          'grading_status': item.get('status') if item else 'unanswered',
-                          'submission': ce._public_submission(item, reveal_score=True) if item else None})
-    return {**_summary(sid, exam, record), 'title': exam['title'], 'exam_id': exam_id, 'student_id': sid, 'questions': questions}
+    from .manual_grading import ManualGradingError, student_attempt_result
+    try:
+        return student_attempt_result(sid, exam_id)
+    except ManualGradingError as exc:
+        raise ce.CodeExamError(exc.detail, exc.status) from exc

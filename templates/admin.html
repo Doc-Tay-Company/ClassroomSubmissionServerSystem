@@ -4,12 +4,16 @@
 <link rel="stylesheet" href="/static/css/admin-questions.css">
 <div class="admin-shell" data-admin-section="{{ section|default('dashboard') }}">
     <aside class="main-sidebar" aria-label="Điều hướng quản trị">
-        <a class="sidebar-brand" href="/admin?section=dashboard"><span class="brand-mark"><i
+        <a class="sidebar-brand" href="{{ '/admin?section=exam-management&tab=results' if session.role == 'teacher' else '/admin?section=dashboard' }}"><span class="brand-mark"><i
                 class="fa fa-shield"></i></span><span>Classroom<br><small>Submission Server</small></span></a>
         <div class="sidebar-user"><span class="sidebar-avatar"><i class="fa fa-user"></i></span>
-            <div><strong>{{ session.user_id }}</strong><small>Quản trị viên</small></div>
+            <div><strong>{{ session.user_id }}</strong><small>{{ 'Teacher' if session.role == 'teacher' else 'Administrator' }}</small></div>
         </div>
         <nav class="sidebar-nav">
+            {% if session.role == 'teacher' %}
+            <p class="sidebar-label">TEACHER REVIEW</p>
+            <a class="active" href="/admin?section=exam-management&amp;tab=results"><i class="fa fa-bar-chart"></i><span>Submission review</span></a>
+            {% else %}
             <p class="sidebar-label">TỔNG QUAN</p>
             <a class="{{ 'active' if section == 'dashboard' else '' }}" href="/admin?section=dashboard"><i
                     class="fa fa-dashboard"></i><span>Dashboard</span></a>
@@ -37,6 +41,7 @@
                     class="fa fa-sitemap"></i><span>Địa chỉ LAN</span></a>
             <a class="{{ 'active' if section == 'admins' else '' }}" href="/admin?section=admins"><i
                     class="fa fa-user-secret"></i><span>Tài khoản Admin</span></a>
+            {% endif %}
         </nav>
         <div class="sidebar-footer"><i class="fa fa-circle text-success"></i> Server đang hoạt động</div>
     </aside>
@@ -44,7 +49,7 @@
         <header class="topbar ui-header">
             <button class="sidebar-toggle" type="button" aria-label="Mở menu"><i class="fa fa-bars"></i></button>
             <div class="brand"><i class="fa fa-shield"></i> Classroom Submission Server <span
-                    class="admin-tag">ADMIN</span></div>
+                    class="admin-tag">{{ 'TEACHER' if session.role == 'teacher' else 'ADMIN' }}</span></div>
             <div class="topbar-actions"><span class="muted">Đăng nhập: {{ session.user_id }}</span>
                 <form action="/logout" method="post">
                     <button class="btn btn-ghost ui-action" type="submit"><i class="fa fa-sign-out"></i> Đăng xuất
@@ -329,8 +334,10 @@
             {% if section == 'exam-management' %}
             <section class="panel" id="exam-management" data-tab="{{ tab|default('questions') }}">
                 <nav class="tab-bar" aria-label="Quản lý đề thi">
+                    {% if session.role != 'teacher' %}
                     <a class="tab-link {{ 'active' if tab == 'questions' else '' }}" href="/admin?section=exam-management&tab=questions">Ngân hàng câu hỏi</a>
                     <a class="tab-link {{ 'active' if tab == 'papers' else '' }}" href="/admin?section=exam-management&tab=papers">Quản lý đề thi</a>
+                    {% endif %}
                     <a class="tab-link {{ 'active' if tab == 'results' else '' }}" href="/admin?section=exam-management&tab=results">Kết quả code</a>
                 </nav>
                 {% if tab == 'papers' %}
@@ -340,9 +347,9 @@
                     <div id="cp-editor" class="hidden"></div>
                 </div>
                 {% elif tab == 'results' %}
-                <div id="code-results-view">
+                <div id="code-results-view" data-role="{{ session.role }}">
                     <div class="panel-heading"><div><h2>Kết quả bài code</h2>
-                        <p class="muted">Dữ liệu lấy từ bài nộp đã được máy chủ chấm; chi tiết quản trị có thể gồm check ẩn.</p></div></div>
+                        <p class="muted">Review official source code and grading results; enter manual scores for finalized work.</p></div></div>
                     <div class="filter-row code-results-filters" role="search" aria-label="Lọc kết quả bài code">
                         <label class="code-result-filter-field" for="cr-exam"><span>Đề thi</span><select id="cr-exam"><option value="">Đang tải đề thi...</option></select></label>
                         <label class="code-result-filter-field" for="cr-student"><span>Sinh viên</span><select id="cr-student"><option value="">Tất cả sinh viên</option></select></label>
@@ -353,6 +360,7 @@
                         </div>
                     </div>
                     <div id="cr-notice" class="notice hidden"></div>
+                    <div id="cr-release-actions" class="release-actions"></div>
                     <div id="cr-matrix"></div>
                     <div id="cr-list" class="table-scroll"></div>
                     <div id="cr-detail" class="code-result-detail hidden"></div>

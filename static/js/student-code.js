@@ -450,6 +450,13 @@
     if (error) notice.classList.add("notice-error");
   }
 
+  function setDraftSyncStatus(state, message) {
+    const status = $("code-sync-status");
+    if (!status) return;
+    status.dataset.state = state;
+    status.textContent = message;
+  }
+
   function readDraft() {
     try {
       const raw = localStorage.getItem(storageKey);
@@ -470,8 +477,10 @@
         starter_code: starterCode,
         saved_at: new Date().toISOString(),
       }));
+      setDraftSyncStatus("syncing", "Đã lưu bản nháp trên thiết bị; đang đồng bộ lên máy chủ.");
       storageNotice("Bản nháp được lưu trên trình duyệt này.", false);
     } catch (error) {
+      setDraftSyncStatus("error", "Không lưu được bản nháp trên thiết bị này.");
       storageNotice("Không lưu được bản nháp trong trình duyệt. Hãy giữ nguyên trang để tránh mất mã.", true);
     }
     window.clearTimeout(checkpointTimer);
@@ -484,10 +493,21 @@
     const answers = {};
     for (const q of exam.questions) answers[q.question_id] = sourceForQuestion(q);
     const body = JSON.stringify({exam_id:exam.exam_id, answers});
-    if (body === checkpointPayload) return Promise.resolve();
+    if (body === checkpointPayload) {
+      setDraftSyncStatus("synced", "Máy chủ đã nhận bản nháp hiện tại.");
+      return Promise.resolve();
+    }
     checkpointInFlight = window.cssRequest("/api/student/code/draft", {
       method: "POST", headers: { "Content-Type": "application/json" }, body,
-    }).then(() => { checkpointPayload = body; }).catch((error) => {
+    }).then(() => {
+      checkpointPayload = body;
+      const currentAnswers = {};
+      for (const q of exam.questions) currentAnswers[q.question_id] = sourceForQuestion(q);
+      const currentBody = JSON.stringify({exam_id:exam.exam_id, answers:currentAnswers});
+      setDraftSyncStatus(currentBody === body ? "synced" : "local", currentBody === body
+        ? "Máy chủ đã nhận bản nháp hiện tại." : "Bản sửa mới vẫn được lưu trên thiết bị và đang chờ đồng bộ.");
+    }).catch((error) => {
+      setDraftSyncStatus("local", "Bản nháp vẫn được lưu trên thiết bị nhưng chưa đồng bộ lên máy chủ.");
       storageNotice("Bản nháp còn trên trình duyệt nhưng chưa đồng bộ lên máy chủ. Khi hết hạn, chỉ phần đã được máy chủ tiếp nhận đúng hạn mới có thể tự nộp.", true);
       throw error;
     }).finally(() => { checkpointInFlight = null; });

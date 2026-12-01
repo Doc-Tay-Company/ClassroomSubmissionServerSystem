@@ -38,6 +38,16 @@ input.invalid,textarea.invalid{border-color:#dc2626;outline-color:#dc2626}
 .notice-error{background:#fef2f2;color:#991b1b;border-color:#fecaca}
 .validation-result{margin-top:12px}
 .code-result-detail{margin-top:18px;padding:16px;border:1px solid #dbe3ef;border-radius:10px;background:#fbfcfe}
+.manual-grade-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:16px 0;padding:14px;border:1px solid #dbe3ef;border-radius:10px;background:#f8faff}
+.manual-grade-panel h4,.manual-grade-panel>p,.manual-grade-panel .alert{grid-column:1/-1;margin:0}
+.manual-grade-panel label{display:grid;gap:6px;font-size:13px;font-weight:700;color:#52617a}
+.manual-grade-panel input,.manual-grade-panel textarea{width:100%;min-width:0;padding:9px 11px;border:1px solid #dbe2ed;border-radius:8px;background:#fff;color:#1e293b;font:inherit}
+.manual-grade-panel textarea{min-height:96px;resize:vertical}
+.manual-grade-panel [aria-invalid="true"]{border-color:#dc2626;outline-color:#dc2626}
+.manual-grade-panel button{justify-self:start}
+.release-actions{display:flex;align-items:center;gap:12px;margin:12px 0;padding:12px 14px;border:1px solid #dbe3ef;border-radius:10px;background:#f8faff}
+.release-actions p{margin:0}
+.release-status{color:#52617a}
 .submission-detail-heading{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .submission-source{max-height:520px;white-space:pre;overflow:auto}
 .code-result-value{white-space:pre-wrap;overflow-wrap:anywhere;max-width:320px}
@@ -224,3 +234,4 @@ small.fine-print{font-style:italic;font-weight:400}
 #code-results-view .code-result-detail{margin-top:16px;padding:16px;border:1px solid #e2e8f0;border-radius:10px;background:#fff}
 #code-results-view .submission-source{max-height:32rem;overflow:auto;margin-bottom:16px}
 #code-results-view .submission-detail-heading{display:flex;justify-content:space-between;align-items:center;gap:12px}
+@media(max-width:640px){.manual-grade-panel{grid-template-columns:minmax(0,1fr)}.release-actions{align-items:flex-start;flex-direction:column}}

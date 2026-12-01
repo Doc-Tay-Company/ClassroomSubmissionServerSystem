@@ -106,14 +106,21 @@ def check_origin(request) -> None:
 
     Browsers can normalize host casing and omit default ports. Compare parsed
     hostnames and effective ports instead of requiring the Origin string to be
-    byte-for-byte equal to ``scheme://Host``. Requests without Origin are kept
-    compatible with non-browser clients; cookie-authenticated browser forms are
-    protected by checking any Origin that is supplied.
+    byte-for-byte equal to ``scheme://Host``. Requests without Origin remain
+    compatible with non-browser clients unless Fetch Metadata identifies a
+    cross-origin browser request.
     """
-    origin = (request.headers.get("Origin") or "").strip()
+    headers = getattr(request, "headers", {})
+    origin = (headers.get("Origin") or "").strip()
     if not origin:
+        fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site and fetch_site != "same-origin":
+            raise SecurityError(
+                403,
+                "Cross-origin request bị từ chối vì thiếu Origin hợp lệ.",
+            )
         return
-    host_header = (request.headers.get("Host") or "").strip()
+    host_header = (headers.get("Host") or "").strip()
     allowed_origins = {
         item.strip().rstrip("/")
         for item in os.getenv("CSS_ALLOWED_ORIGINS", "").split(",")

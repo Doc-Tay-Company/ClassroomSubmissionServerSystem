@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import errno
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,9 @@ DEFAULTS = {
     "code_submissions.json": {},
     "code_runs.json": [],
     "code_attempts.json": {"attempts": {}},
+    "manual_grades.json": {"revisions": []},
+    "exam_result_releases.json": {},
+    "exam_teacher_assignments.json": {},
     "sessions.json": {},
     "login_attempts.json": {},
     "machines.json": {},
@@ -112,6 +116,59 @@ def write_json(name: str, value: Any) -> None:
 def transaction():
     """Re-entrant process lock for multi-file read-check-write sequences."""
     return _LOCK
+
+
+class SingleProcessLock:
+    """Hold an OS-level lock for the lifetime of the server process."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._file = None
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"0")
+                    handle.flush()
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as exc:
+                    if exc.errno in {errno.EACCES, errno.EDEADLK, errno.EAGAIN}:
+                        raise RuntimeError("Another server process already owns this data directory") from exc
+                    raise
+            else:
+                import fcntl
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                        raise RuntimeError("Another server process already owns this data directory") from exc
+                    raise
+            self._file = handle
+        except Exception:
+            handle.close()
+            raise
+
+    def release(self) -> None:
+        handle, self._file = self._file, None
+        if not handle:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
 def update_json(name: str, mutator):
     with _LOCK:
