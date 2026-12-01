@@ -276,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for k,v in (headers or {}).items(): self.send_header(k,v)
         if cookie:
             secure = bool(os.getenv("CSS_TLS_CERT") and os.getenv("CSS_TLS_KEY"))
@@ -296,9 +298,57 @@ class Handler(BaseHTTPRequestHandler):
 
     def _render(self, name, **context): return TEMPLATES.get_template(name).render(**context)
 
+    def _check_origin(self):
+        try:
+            check_origin(self)
+        except SecurityError:
+            # The request body has not been consumed yet. Do not let HTTP/1.1
+            # reuse this connection and parse those bytes as another request.
+            self.close_connection = True
+            raise
+
+    def _close_for_unconsumed_body(self):
+        """Close when this handler will not consume a declared request body."""
+        headers = getattr(self, "headers", {})
+        if headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return
+        get_all = getattr(headers, "get_all", None)
+        if get_all:
+            content_lengths = get_all("Content-Length", [])
+        else:
+            content_length = headers.get("Content-Length")
+            content_lengths = [] if content_length is None else [content_length]
+        if len(content_lengths) > 1:
+            self.close_connection = True
+            return
+        if content_lengths:
+            try:
+                if int(content_lengths[0].strip()) != 0:
+                    self.close_connection = True
+            except (TypeError, ValueError):
+                self.close_connection = True
+
     def _parse_body(self):
-        length=int(self.headers.get("Content-Length", "0") or 0)
-        if length > MAX_REQUEST_SIZE: raise ClientError(413, "Request vượt giới hạn 50 MiB.")
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            raise ClientError(501, "Transfer-Encoding is not supported.")
+        content_lengths = self.headers.get_all("Content-Length", [])
+        if len(content_lengths) > 1:
+            self.close_connection = True
+            raise ClientError(400, "Multiple Content-Length headers are not supported.")
+        raw_length = content_lengths[0].strip() if content_lengths else "0"
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError) as exc:
+            self.close_connection = True
+            raise ClientError(400, "Invalid Content-Length.") from exc
+        if length < 0:
+            self.close_connection = True
+            raise ClientError(400, "Invalid Content-Length.")
+        if length > MAX_REQUEST_SIZE:
+            self.close_connection = True
+            raise ClientError(413, "Request vượt giới hạn 50 MiB.")
         body=self.rfile.read(length) if length else b""
         ctype=self.headers.get("Content-Type", "")
         form={}; files={}; json_body=None
@@ -348,6 +398,9 @@ class Handler(BaseHTTPRequestHandler):
         self.do_POST()
 
     def do_GET(self):
+        # GET/HEAD handlers do not parse request bodies. If one is declared,
+        # close after the response rather than treating its bytes as a request.
+        self._close_for_unconsumed_body()
         try:
             req=self._request(); path=req.path
             route_path = path.rstrip("/") or "/"
@@ -664,7 +717,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            check_origin(self)
+            self._check_origin()
             body,req=self._parse_body(); path=req.path; f=req.form; sess=None
             if path=="/login":
                 username=f.get("username","").strip(); password=f.get("password",""); ip=client_ip(req); key=username.casefold()
@@ -1167,8 +1220,10 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc(); return self._json({"detail":"Lỗi máy chủ nội bộ."},500)
 
     def do_DELETE(self):
+        # DELETE routes currently have no body contract and never consume one.
+        self._close_for_unconsumed_body()
         try:
-            check_origin(self)
+            self._check_origin()
             req=self._request(); path=req.path
             if path.startswith("/api/student/practice/progress/"):
                 sess=self._practice_student(req)
