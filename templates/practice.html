@@ -4,6 +4,7 @@
 <link rel="stylesheet" href="/static/css/student-practice.css">
 {% endblock %}
 {% block body %}
+<meta name="css-ws-port" content="{{ websocket_port }}">
 <header class="topbar ui-header practice-topbar">
   <div class="brand"><i class="fa fa-laptop" aria-hidden="true"></i> Classroom Submission Server</div>
   <div class="practice-nav-actions">
@@ -144,6 +145,7 @@
   <p id="practice-lock-message" role="status"></p>
   <a href="/" class="btn btn-primary">Quay về trang thi</a>
 </dialog>
+<script defer src="/static/js/realtime.js"></script>
 <script defer src="/static/js/practice-lock.js"></script>
 <script defer src="/static/js/student-practice.js"></script>
 {% endblock %}

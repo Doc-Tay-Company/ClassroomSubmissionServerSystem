@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from app import storage
@@ -85,8 +86,11 @@ class PaperDistributionTests(unittest.TestCase):
         return papers.publish_paper(paper["id"], {"expected_revision": paper["revision"]}, "teacher", "127.0.0.1")
 
     def _release(self, mode, refs):
+        now = datetime.now(timezone.utc)
         exam = general_exams.create_exam({
             "title": f"{mode} exam",
+            "scheduled_start_at": (now - timedelta(minutes=5)).isoformat(timespec="minutes"),
+            "scheduled_end_at": (now + timedelta(hours=2)).isoformat(timespec="minutes"),
             "config": {"participants": ["student1", "student2", "student3"]},
             "items": [{"type": "code", "distribution": {"mode": mode, "paper_versions": refs}}],
         }, "teacher", "127.0.0.1")
@@ -94,6 +98,12 @@ class PaperDistributionTests(unittest.TestCase):
 
     def _start(self, exam_id):
         general_exams.start_exam(exam_id, "teacher", "127.0.0.1")
+
+    def _start_student(self, student_id):
+        release_id = storage.read_json("settings.json").get("exam_release_id")
+        timing = general_exams.release_timing(release_id)
+        return exams.start_exam(student_id, "", "127.0.0.1",
+            duration_minutes=timing["duration_minutes"], scheduled_end_at=timing["scheduled_end_at"])
 
     def test_common_assigns_one_exact_ordered_snapshot_and_survives_archive_restart(self):
         # Build a two-question snapshot and preserve its saved order.
@@ -113,7 +123,7 @@ class PaperDistributionTests(unittest.TestCase):
 
         self._start(release["id"])
         for sid in ("student1", "student2", "student3"):
-            exams.start_exam(sid, "", "127.0.0.1")
+            self._start_student(sid)
         assignments = storage.read_json("assignments.json")
         self.assertEqual({(a["paper_id"], a["paper_version_id"]) for a in assignments.values()}, {(common["paper_id"], common["paper_version_id"])})
         first = code_exams.get_student_code_exam("student1")
@@ -149,7 +159,7 @@ class PaperDistributionTests(unittest.TestCase):
         self.assertTrue(all((a["paper_id"], a["paper_version_id"]) in allowed for a in selected.values()))
         self._start(release["id"])
         for sid in ("student1", "student2", "student3"):
-            exams.start_exam(sid, "", "127.0.0.1")
+            self._start_student(sid)
         before = {sid: (a["paper_id"], a["paper_version_id"], a["code_exam_id"]) for sid, a in storage.read_json("assignments.json").items()}
         for sid in before:
             result = code_exams.get_student_code_exam(sid)
@@ -180,7 +190,7 @@ class PaperDistributionTests(unittest.TestCase):
         self.assertNotEqual(newer["id"], first["id"])
         self.assertEqual(papers.get_paper(first["id"])["questions"][0]["question_id"], "q-1")
         for sid in ("student1", "student2", "student3"):
-            exams.start_exam(sid, "", "127.0.0.1")
+            self._start_student(sid)
         student_exam = code_exams.get_student_code_exam("student1")
         self.assertEqual([q["question_id"] for q in student_exam["questions"]], ["q-1"])
         historical_preview = general_exams.preview_exam(common["id"])
@@ -205,7 +215,7 @@ class PaperDistributionTests(unittest.TestCase):
         paper = self._publish_independent_paper("Published before release", ["q-1"])
         exam = self._release("common", [{"paper_id": paper["id"]}])
         self._start(exam["id"])
-        exams.start_exam("student1", "", "127.0.0.1")
+        self._start_student("student1")
         assignment = storage.read_json("exams.json")[exam["id"]]["items"][0]["paper_code_exam_ids"]
         snapshot_id = next(iter(assignment.values()))
         original_snapshot = code_exams.get_code_exam(snapshot_id)
@@ -249,7 +259,7 @@ class PaperDistributionTests(unittest.TestCase):
     def test_submission_and_regrade_resolve_the_same_paper_version(self):
         release = self._release("common", [self.paper1])
         self._start(release["id"])
-        exams.start_exam("student1", "", "127.0.0.1")
+        self._start_student("student1")
         assignment = storage.read_json("assignments.json")["student1"]
         exam = code_exams.get_code_exam(assignment["code_exam_id"])
         question = exam["questions"][0]
@@ -327,7 +337,10 @@ class PaperDistributionTests(unittest.TestCase):
         first = self._publish_independent_paper("Draft old", ["q-1"])
         second = self._publish_independent_paper("Draft selected", ["q-2"])
         exam = general_exams.create_exam({
-            "title": "Draft selection edit", "config": {"participants": ["student1"]},
+            "title": "Draft selection edit",
+            "scheduled_start_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="minutes"),
+            "scheduled_end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="minutes"),
+            "config": {"participants": ["student1"]},
             "items": [{"type": "code", "distribution": {"mode": "common", "papers": [{"paper_id": first["id"]}]}}],
         }, "teacher", "127.0.0.1")
         updated = general_exams.update_exam(exam["id"], {
@@ -397,7 +410,7 @@ class PaperDistributionTests(unittest.TestCase):
 
         general_exams.start_exam(exam["id"], "teacher", "127.0.0.1")
         for sid in ("student1", "student2", "student3"):
-            exams.start_exam(sid, "", "127.0.0.1")
+            self._start_student(sid)
             assigned = code_exams.get_student_code_exam(sid)
             self.assertEqual([question["question_id"] for question in assigned["questions"]], ["q-2"])
             self.assertEqual(assigned["paper_id"], second["id"])
@@ -418,7 +431,7 @@ class PaperDistributionTests(unittest.TestCase):
         self.assertEqual(updated["release"]["paper_pool"], refs)
         general_exams.start_exam(exam["id"], "teacher", "127.0.0.1")
         for sid in ("student1", "student2", "student3"):
-            exams.start_exam(sid, "", "127.0.0.1")
+            self._start_student(sid)
             assigned = code_exams.get_student_code_exam(sid)
             expected_id = second["id"] if sid == "student2" else third["id"]
             expected_qid = "q-2" if expected_id == second["id"] else "q-1"

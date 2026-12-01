@@ -2,7 +2,8 @@
 {% block title %}Khu vực sinh viên · Classroom Submission Server{% endblock %}
 {% block extra_styles %}<link rel="stylesheet" href="/static/css/student-code.css">{% endblock %}
 {% block body %}
-<header class="topbar ui-header"><div class="brand"><i class="fa fa-laptop"></i> Classroom Submission Server</div><div id="student-header-actions" style="display:flex;gap:0.5rem;align-items:center;"><a href="/practice" class="btn btn-ghost ui-action"><i class="fa fa-code"></i> Thư viện Luyện tập</a><form action="/logout" method="post"><button class="btn btn-ghost ui-action" type="submit"><i class="fa fa-sign-out"></i> Đăng xuất</button></form></div></header>
+<meta name="css-ws-port" content="{{ websocket_port }}">
+<header class="topbar ui-header"><div class="brand"><i class="fa fa-laptop"></i> Classroom Submission Server</div><div id="student-header-actions" class="student-header-actions"><a href="/practice" class="btn btn-ghost ui-action"><i class="fa fa-code"></i> Thư viện Luyện tập</a><form action="/logout" method="post"><button class="btn btn-ghost ui-action" type="submit"><i class="fa fa-sign-out"></i> Đăng xuất</button></form></div></header>
 <main class="page-wrap narrow ui-page mx-auto max-w-4xl px-6 py-8">
   <section class="welcome-panel"><div><p class="eyebrow">KHU VỰC SINH VIÊN</p><h1>Xin chào, {{ student.full_name }}</h1><p class="muted">MSSV: <strong>{{ session.user_id }}</strong></p></div><span class="status-pill status-blue">Đã đăng nhập</span></section>
   <section class="panel bg-white rounded-2xl border p-6 mb-5" id="student-panel" {% if assignment and assignment.code_exam_id and assignment.started_at and assignment.status == 'in_progress' and settings.exam_state == 'started' %}inert{% endif %} data-exam-state="{{ settings.exam_state or 'idle' }}" data-published="{% for item in published_exams %}{{ item.id }}{% if not loop.last %},{% endif %}{% endfor %}" data-home-view="{{ 'true' if home_view else 'false' }}" data-assigned="{{ '1' if assignment else '0' }}" data-assignment-release="{{ assignment.release_id if assignment and assignment.release_id else '' }}" data-zip-exam="{{ 'true' if assignment and assignment.exam_file else 'false' }}" data-assignment-status="{{ assignment.status if assignment else '' }}" data-assignment-started-at="{{ assignment.started_at if assignment and assignment.started_at else '' }}">
@@ -101,6 +102,7 @@
   <div id="exam-fullscreen-choices" class="form-actions"><button type="button" id="exam-fullscreen-agree" class="btn btn-primary">Đồng ý</button><button type="button" id="exam-fullscreen-refuse" class="btn btn-secondary">Từ chối</button></div>
   <button type="button" id="exam-fullscreen-return" class="btn btn-primary" hidden>Quay lại làm bài</button>
 </dialog>
+<script defer src="/static/js/realtime.js"></script>
 <script defer src="/static/js/exam-telemetry.js"></script>
 <script defer src="/static/js/student-display.js"></script>
 <script defer src="/static/js/exam-entry.js"></script>

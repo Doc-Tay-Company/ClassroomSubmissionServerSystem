@@ -57,3 +57,6 @@ main.page-wrap:has(.exam-settings-panel){display:flex;flex-direction:column}main
 .question-nav-button[aria-current="true"] { border-color: #2563eb; background: #2563eb; color: #fff; }
 .question-nav-button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .question-nav-button:disabled:not([aria-current="true"]) { opacity: .55; cursor: default; }
+.monitor-return-wrap { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.student-header-actions { display: flex; gap: .5rem; align-items: center; }
+.feedback-error { background: #fff0f0; }

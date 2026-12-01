@@ -4478,5 +4478,922 @@
     "distributed_at": "2026-11-22T15:02:42+00:00",
     "started_at": "2026-11-22T15:02:48+00:00",
     "ended_at": "2026-11-22T15:03:37+00:00"
+  },
+  "caf6e29e7e3040d3b3b5991f1d9f8177": {
+    "id": "caf6e29e7e3040d3b3b5991f1d9f8177",
+    "schema_version": 2,
+    "status": "ended",
+    "release_id": "be1eb2cc4adc494c8554c1423ecda896",
+    "general_exam_id": "4cd121b61ff74bf99776241a0b3dd969",
+    "paper_ref": {
+      "paper_id": "fc740fdac6a94fc8ad5221c005340a9e"
+    },
+    "paper_snapshot": {
+      "id": "fc740fdac6a94fc8ad5221c005340a9e",
+      "title": "JSD-1996",
+      "metadata": {},
+      "questions": [
+        {
+          "title": "Comparable Ranked Label",
+          "statement": "Create class model.RankedLabel with private int rank and private String label, plus a public constructor RankedLabel(int rank, String label). Implement Comparable<RankedLabel>; compareTo orders by rank ascending, then by label lexicographically. Override compareTo with public int compareTo(RankedLabel other). The supported Reflection checks verify the interface contract, declared override signature, and comparison outcomes.",
+          "language": "java",
+          "grading_mode": "reflection",
+          "target_class": "model.RankedLabel",
+          "target_package": "model",
+          "target_file": "RankedLabel.java",
+          "starter_code": "package model;\n\npublic class RankedLabel {\n    // Implement Comparable<RankedLabel>, its ordering, fields, and constructor.\n}\n",
+          "time_limit_seconds": 5.0,
+          "memory_limit_mb": 256,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Java Reflection",
+          "tags": [
+            "java",
+            "reflection",
+            "interfaces",
+            "overriding"
+          ],
+          "difficulty": "hard",
+          "practice_enabled": true,
+          "checks": [
+            {
+              "id": "r03-comparable-interface",
+              "kind": "implements",
+              "points": 20,
+              "is_visible": true,
+              "interface": "java.lang.Comparable"
+            },
+            {
+              "id": "r03-rank-field",
+              "kind": "field",
+              "points": 15,
+              "is_visible": true,
+              "name": "rank",
+              "type": "int",
+              "modifier": "private"
+            },
+            {
+              "id": "r03-compare-override",
+              "kind": "method",
+              "points": 20,
+              "is_visible": true,
+              "name": "compareTo",
+              "return_type": "int",
+              "parameter_types": [
+                "model.RankedLabel"
+              ],
+              "modifier": "public"
+            },
+            {
+              "id": "r03-ordering",
+              "kind": "comparable",
+              "points": 30,
+              "is_visible": true,
+              "instances": [
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    2,
+                    "Beta"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    1,
+                    "Zulu"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    2,
+                    "Alpha"
+                  ]
+                }
+              ],
+              "comparisons": [
+                {
+                  "left": 1,
+                  "right": 0,
+                  "expected_sign": -1
+                },
+                {
+                  "left": 2,
+                  "right": 0,
+                  "expected_sign": -1
+                }
+              ],
+              "expected_order": [
+                1,
+                2,
+                0
+              ]
+            },
+            {
+              "id": "r03-tie-label",
+              "kind": "comparable",
+              "points": 15,
+              "is_visible": false,
+              "instances": [
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    4,
+                    "A"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    4,
+                    "B"
+                  ]
+                }
+              ],
+              "comparisons": [
+                {
+                  "left": 0,
+                  "right": 1,
+                  "expected_sign": -1
+                }
+              ]
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "java_reflection",
+          "id": "10f7ee74c8d44381a3f5ddad08979f8b",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:10:23+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:15:39+00:00"
+          },
+          "usage_count": 0,
+          "version": 2,
+          "validation": {
+            "spec_hash": "cd2d5c84ee83c2d08d55abe503e2d3b4d313226a1583bdba5692c2e982ec5693",
+            "passed": true,
+            "validated_at": "2026-11-18T12:10:23+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "5f27b4e708703aee072b4998968fd1f7f364cc78e8cc337f58b744bb113f0650",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "9fa344cfab014a5abb961993bdbe77f4",
+          "question_id": "10f7ee74c8d44381a3f5ddad08979f8b",
+          "snapshot_version": 2,
+          "snapshot_at": "2026-11-23T06:29:23+00:00",
+          "order": 0
+        }
+      ]
+    },
+    "created_by": "minh",
+    "created_at": "2026-11-30T17:09:54+00:00",
+    "updated_at": "2026-11-30T17:15:00+00:00",
+    "title": "MUL - ST5K",
+    "show_final_score_immediately": false,
+    "allow_pretest": true,
+    "max_pretest_runs": 20,
+    "pretest_cooldown_seconds": 2.0,
+    "submission_policy": "configurable",
+    "max_submissions": 1,
+    "distributed_at": "2026-11-30T17:09:54+00:00",
+    "started_at": "2026-11-30T17:11:33+00:00",
+    "ended_at": "2026-11-30T17:15:00+00:00"
+  },
+  "ee74173424f04571b9611de54d38972f": {
+    "id": "ee74173424f04571b9611de54d38972f",
+    "schema_version": 2,
+    "status": "ended",
+    "release_id": "cb479c5628cf4f7db15765c854b23e8b",
+    "general_exam_id": "062b9b4f5b154aefb451e5ae4a525b17",
+    "paper_ref": {
+      "paper_id": "8909bf5d07064de2b2fdd9f8b37218e2"
+    },
+    "paper_snapshot": {
+      "id": "8909bf5d07064de2b2fdd9f8b37218e2",
+      "title": "JSD-2000",
+      "metadata": {},
+      "questions": [
+        {
+          "title": "Arithmetic Summary",
+          "statement": "Read two signed 32-bit integers a and b. Print exactly one line in this format: sum=<a+b>;diff=<a-b>;product=<a*b>. Do not add spaces around separators.",
+          "language": "java",
+          "grading_mode": "stdio",
+          "target_class": "Main",
+          "target_package": "",
+          "target_file": "Main.java",
+          "starter_code": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int a = scanner.nextInt();\n        int b = scanner.nextInt();\n        // Print the required arithmetic summary.\n    }\n}\n",
+          "time_limit_seconds": 5.0,
+          "memory_limit_mb": 256,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Arithmetic",
+          "tags": [
+            "java",
+            "stdio",
+            "formatting"
+          ],
+          "difficulty": "easy",
+          "practice_enabled": false,
+          "tests": [
+            {
+              "id": "j01-positive",
+              "stdin": "12 5\n",
+              "expected_stdout": "sum=17;diff=7;product=60\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "j01-negative",
+              "stdin": "-3 8\n",
+              "expected_stdout": "sum=5;diff=-11;product=-24\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "j01-zero",
+              "stdin": "0 19\n",
+              "expected_stdout": "sum=19;diff=-19;product=0\n",
+              "points": 25,
+              "is_visible": false
+            },
+            {
+              "id": "j01-small",
+              "stdin": "-4 -6\n",
+              "expected_stdout": "sum=-10;diff=2;product=24\n",
+              "points": 25,
+              "is_visible": true
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "java_stdio",
+          "id": "65cf650fab404ab385f3c236ad2506a5",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:08:35+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:08:35+00:00"
+          },
+          "usage_count": 0,
+          "version": 1,
+          "validation": {
+            "spec_hash": "d214bf1fbcb881530356965b2c2ab8ced9959fe4454d172eb85297118ca35c17",
+            "passed": true,
+            "validated_at": "2026-11-18T12:08:35+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "2ced83b9a99af1e7271786721fe492a3c77259c3579756b23f10a15bd3875c53",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "842e83e182bc47acb0fe64899dd9308e",
+          "question_id": "65cf650fab404ab385f3c236ad2506a5",
+          "snapshot_version": 1,
+          "snapshot_at": "2026-11-18T12:13:10+00:00",
+          "order": 0
+        },
+        {
+          "title": "Comparable Ranked Label",
+          "statement": "Create class model.RankedLabel with private int rank and private String label, plus a public constructor RankedLabel(int rank, String label). Implement Comparable<RankedLabel>; compareTo orders by rank ascending, then by label lexicographically. Override compareTo with public int compareTo(RankedLabel other). The supported Reflection checks verify the interface contract, declared override signature, and comparison outcomes.",
+          "language": "java",
+          "grading_mode": "reflection",
+          "target_class": "model.RankedLabel",
+          "target_package": "model",
+          "target_file": "RankedLabel.java",
+          "starter_code": "package model;\n\npublic class RankedLabel {\n    // Implement Comparable<RankedLabel>, its ordering, fields, and constructor.\n}\n",
+          "time_limit_seconds": 5.0,
+          "memory_limit_mb": 256,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Java Reflection",
+          "tags": [
+            "java",
+            "reflection",
+            "interfaces",
+            "overriding"
+          ],
+          "difficulty": "hard",
+          "practice_enabled": false,
+          "checks": [
+            {
+              "id": "r03-comparable-interface",
+              "kind": "implements",
+              "points": 20,
+              "is_visible": true,
+              "interface": "java.lang.Comparable"
+            },
+            {
+              "id": "r03-rank-field",
+              "kind": "field",
+              "points": 15,
+              "is_visible": true,
+              "name": "rank",
+              "type": "int",
+              "modifier": "private"
+            },
+            {
+              "id": "r03-compare-override",
+              "kind": "method",
+              "points": 20,
+              "is_visible": true,
+              "name": "compareTo",
+              "return_type": "int",
+              "parameter_types": [
+                "model.RankedLabel"
+              ],
+              "modifier": "public"
+            },
+            {
+              "id": "r03-ordering",
+              "kind": "comparable",
+              "points": 30,
+              "is_visible": true,
+              "instances": [
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    2,
+                    "Beta"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    1,
+                    "Zulu"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    2,
+                    "Alpha"
+                  ]
+                }
+              ],
+              "comparisons": [
+                {
+                  "left": 1,
+                  "right": 0,
+                  "expected_sign": -1
+                },
+                {
+                  "left": 2,
+                  "right": 0,
+                  "expected_sign": -1
+                }
+              ],
+              "expected_order": [
+                1,
+                2,
+                0
+              ]
+            },
+            {
+              "id": "r03-tie-label",
+              "kind": "comparable",
+              "points": 15,
+              "is_visible": false,
+              "instances": [
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    4,
+                    "A"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    4,
+                    "B"
+                  ]
+                }
+              ],
+              "comparisons": [
+                {
+                  "left": 0,
+                  "right": 1,
+                  "expected_sign": -1
+                }
+              ]
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "java_reflection",
+          "id": "10f7ee74c8d44381a3f5ddad08979f8b",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:10:23+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:10:23+00:00"
+          },
+          "usage_count": 0,
+          "version": 1,
+          "validation": {
+            "spec_hash": "cd2d5c84ee83c2d08d55abe503e2d3b4d313226a1583bdba5692c2e982ec5693",
+            "passed": true,
+            "validated_at": "2026-11-18T12:10:23+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "5f27b4e708703aee072b4998968fd1f7f364cc78e8cc337f58b744bb113f0650",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "1418d6c1caa24720b740b08413719f1b",
+          "question_id": "10f7ee74c8d44381a3f5ddad08979f8b",
+          "snapshot_version": 1,
+          "snapshot_at": "2026-11-18T12:13:10+00:00",
+          "order": 1
+        },
+        {
+          "title": "Integer Ledger",
+          "statement": "Read two signed integers a and b separated by whitespace. Print three lines: their sum, a minus b, and their product, in that order. Inputs fit the signed 32-bit range.",
+          "language": "python",
+          "grading_mode": "stdio",
+          "target_file": "solution.py",
+          "starter_code": "a, b = map(int, input().split())\n# Print sum, difference, and product on separate lines.\n",
+          "time_limit_seconds": 2.0,
+          "memory_limit_mb": 128,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Arithmetic",
+          "tags": [
+            "python",
+            "integer",
+            "stdio"
+          ],
+          "difficulty": "easy",
+          "practice_enabled": false,
+          "tests": [
+            {
+              "id": "p01-small",
+              "stdin": "7 3\n",
+              "expected_stdout": "10\n4\n21\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "p01-negative",
+              "stdin": "-8 5\n",
+              "expected_stdout": "-3\n-13\n-40\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "p01-zero",
+              "stdin": "0 0\n",
+              "expected_stdout": "0\n0\n0\n",
+              "points": 25,
+              "is_visible": false
+            },
+            {
+              "id": "p01-large",
+              "stdin": "100000 200000\n",
+              "expected_stdout": "300000\n-100000\n20000000000\n",
+              "points": 25,
+              "is_visible": true
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "python_stdio",
+          "id": "5f2e352fa72c428986ab949ef80b5e13",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:09:34+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:09:34+00:00"
+          },
+          "usage_count": 0,
+          "version": 1,
+          "validation": {
+            "spec_hash": "737a38ce6404b713d59da4238252f43b15192c68ea73dbcea63c66c7d4852fb3",
+            "passed": true,
+            "validated_at": "2026-11-18T12:09:34+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "d764066afec1b49123ee168b0296531ea01bdaa9ac3d47f03720ae53c18bc0cb",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "df779090849d49b29689d21a90c227e3",
+          "question_id": "5f2e352fa72c428986ab949ef80b5e13",
+          "snapshot_version": 1,
+          "snapshot_at": "2026-11-18T12:13:10+00:00",
+          "order": 2
+        }
+      ]
+    },
+    "created_by": "minh",
+    "created_at": "2026-11-30T17:29:55+00:00",
+    "updated_at": "2026-12-01T09:05:09+00:00",
+    "title": "MUL - ST5K",
+    "show_final_score_immediately": false,
+    "allow_pretest": true,
+    "max_pretest_runs": 20,
+    "pretest_cooldown_seconds": 2.0,
+    "submission_policy": "configurable",
+    "max_submissions": 1,
+    "distributed_at": "2026-11-30T17:29:55+00:00",
+    "ended_at": "2026-11-30T18:25:00+00:00"
+  },
+  "d605420dd95145d39ed1f8355ce097dc": {
+    "id": "d605420dd95145d39ed1f8355ce097dc",
+    "schema_version": 2,
+    "status": "started",
+    "release_id": "d129f12ad2534869bafa2534fc5e641e",
+    "general_exam_id": "6d5f7d66d9314b2481c008568ec3ba19",
+    "paper_ref": {
+      "paper_id": "8909bf5d07064de2b2fdd9f8b37218e2"
+    },
+    "paper_snapshot": {
+      "id": "8909bf5d07064de2b2fdd9f8b37218e2",
+      "title": "JSD-2000",
+      "metadata": {},
+      "questions": [
+        {
+          "title": "Arithmetic Summary",
+          "statement": "Read two signed 32-bit integers a and b. Print exactly one line in this format: sum=<a+b>;diff=<a-b>;product=<a*b>. Do not add spaces around separators.",
+          "language": "java",
+          "grading_mode": "stdio",
+          "target_class": "Main",
+          "target_package": "",
+          "target_file": "Main.java",
+          "starter_code": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int a = scanner.nextInt();\n        int b = scanner.nextInt();\n        // Print the required arithmetic summary.\n    }\n}\n",
+          "time_limit_seconds": 5.0,
+          "memory_limit_mb": 256,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Arithmetic",
+          "tags": [
+            "java",
+            "stdio",
+            "formatting"
+          ],
+          "difficulty": "easy",
+          "practice_enabled": false,
+          "tests": [
+            {
+              "id": "j01-positive",
+              "stdin": "12 5\n",
+              "expected_stdout": "sum=17;diff=7;product=60\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "j01-negative",
+              "stdin": "-3 8\n",
+              "expected_stdout": "sum=5;diff=-11;product=-24\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "j01-zero",
+              "stdin": "0 19\n",
+              "expected_stdout": "sum=19;diff=-19;product=0\n",
+              "points": 25,
+              "is_visible": false
+            },
+            {
+              "id": "j01-small",
+              "stdin": "-4 -6\n",
+              "expected_stdout": "sum=-10;diff=2;product=24\n",
+              "points": 25,
+              "is_visible": true
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "java_stdio",
+          "id": "65cf650fab404ab385f3c236ad2506a5",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:08:35+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:08:35+00:00"
+          },
+          "usage_count": 0,
+          "version": 1,
+          "validation": {
+            "spec_hash": "d214bf1fbcb881530356965b2c2ab8ced9959fe4454d172eb85297118ca35c17",
+            "passed": true,
+            "validated_at": "2026-11-18T12:08:35+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "2ced83b9a99af1e7271786721fe492a3c77259c3579756b23f10a15bd3875c53",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "842e83e182bc47acb0fe64899dd9308e",
+          "question_id": "65cf650fab404ab385f3c236ad2506a5",
+          "snapshot_version": 1,
+          "snapshot_at": "2026-11-18T12:13:10+00:00",
+          "order": 0
+        },
+        {
+          "title": "Comparable Ranked Label",
+          "statement": "Create class model.RankedLabel with private int rank and private String label, plus a public constructor RankedLabel(int rank, String label). Implement Comparable<RankedLabel>; compareTo orders by rank ascending, then by label lexicographically. Override compareTo with public int compareTo(RankedLabel other). The supported Reflection checks verify the interface contract, declared override signature, and comparison outcomes.",
+          "language": "java",
+          "grading_mode": "reflection",
+          "target_class": "model.RankedLabel",
+          "target_package": "model",
+          "target_file": "RankedLabel.java",
+          "starter_code": "package model;\n\npublic class RankedLabel {\n    // Implement Comparable<RankedLabel>, its ordering, fields, and constructor.\n}\n",
+          "time_limit_seconds": 5.0,
+          "memory_limit_mb": 256,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Java Reflection",
+          "tags": [
+            "java",
+            "reflection",
+            "interfaces",
+            "overriding"
+          ],
+          "difficulty": "hard",
+          "practice_enabled": false,
+          "checks": [
+            {
+              "id": "r03-comparable-interface",
+              "kind": "implements",
+              "points": 20,
+              "is_visible": true,
+              "interface": "java.lang.Comparable"
+            },
+            {
+              "id": "r03-rank-field",
+              "kind": "field",
+              "points": 15,
+              "is_visible": true,
+              "name": "rank",
+              "type": "int",
+              "modifier": "private"
+            },
+            {
+              "id": "r03-compare-override",
+              "kind": "method",
+              "points": 20,
+              "is_visible": true,
+              "name": "compareTo",
+              "return_type": "int",
+              "parameter_types": [
+                "model.RankedLabel"
+              ],
+              "modifier": "public"
+            },
+            {
+              "id": "r03-ordering",
+              "kind": "comparable",
+              "points": 30,
+              "is_visible": true,
+              "instances": [
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    2,
+                    "Beta"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    1,
+                    "Zulu"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    2,
+                    "Alpha"
+                  ]
+                }
+              ],
+              "comparisons": [
+                {
+                  "left": 1,
+                  "right": 0,
+                  "expected_sign": -1
+                },
+                {
+                  "left": 2,
+                  "right": 0,
+                  "expected_sign": -1
+                }
+              ],
+              "expected_order": [
+                1,
+                2,
+                0
+              ]
+            },
+            {
+              "id": "r03-tie-label",
+              "kind": "comparable",
+              "points": 15,
+              "is_visible": false,
+              "instances": [
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    4,
+                    "A"
+                  ]
+                },
+                {
+                  "constructor_parameter_types": [
+                    "int",
+                    "String"
+                  ],
+                  "constructor_args": [
+                    4,
+                    "B"
+                  ]
+                }
+              ],
+              "comparisons": [
+                {
+                  "left": 0,
+                  "right": 1,
+                  "expected_sign": -1
+                }
+              ]
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "java_reflection",
+          "id": "10f7ee74c8d44381a3f5ddad08979f8b",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:10:23+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:10:23+00:00"
+          },
+          "usage_count": 0,
+          "version": 1,
+          "validation": {
+            "spec_hash": "cd2d5c84ee83c2d08d55abe503e2d3b4d313226a1583bdba5692c2e982ec5693",
+            "passed": true,
+            "validated_at": "2026-11-18T12:10:23+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "5f27b4e708703aee072b4998968fd1f7f364cc78e8cc337f58b744bb113f0650",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "1418d6c1caa24720b740b08413719f1b",
+          "question_id": "10f7ee74c8d44381a3f5ddad08979f8b",
+          "snapshot_version": 1,
+          "snapshot_at": "2026-11-18T12:13:10+00:00",
+          "order": 1
+        },
+        {
+          "title": "Integer Ledger",
+          "statement": "Read two signed integers a and b separated by whitespace. Print three lines: their sum, a minus b, and their product, in that order. Inputs fit the signed 32-bit range.",
+          "language": "python",
+          "grading_mode": "stdio",
+          "target_file": "solution.py",
+          "starter_code": "a, b = map(int, input().split())\n# Print sum, difference, and product on separate lines.\n",
+          "time_limit_seconds": 2.0,
+          "memory_limit_mb": 128,
+          "max_output_bytes": 65536,
+          "allow_pretest": true,
+          "max_pretest_runs": 20,
+          "category": "Arithmetic",
+          "tags": [
+            "python",
+            "integer",
+            "stdio"
+          ],
+          "difficulty": "easy",
+          "practice_enabled": false,
+          "tests": [
+            {
+              "id": "p01-small",
+              "stdin": "7 3\n",
+              "expected_stdout": "10\n4\n21\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "p01-negative",
+              "stdin": "-8 5\n",
+              "expected_stdout": "-3\n-13\n-40\n",
+              "points": 25,
+              "is_visible": true
+            },
+            {
+              "id": "p01-zero",
+              "stdin": "0 0\n",
+              "expected_stdout": "0\n0\n0\n",
+              "points": 25,
+              "is_visible": false
+            },
+            {
+              "id": "p01-large",
+              "stdin": "100000 200000\n",
+              "expected_stdout": "300000\n-100000\n20000000000\n",
+              "points": 25,
+              "is_visible": true
+            }
+          ],
+          "total_points": 100,
+          "problem_kind": "python_stdio",
+          "id": "5f2e352fa72c428986ab949ef80b5e13",
+          "status": "published",
+          "source": {
+            "created_by": "minh",
+            "created_at": "2026-11-18T12:09:34+00:00",
+            "updated_by": "minh",
+            "updated_at": "2026-11-18T12:09:34+00:00"
+          },
+          "usage_count": 0,
+          "version": 1,
+          "validation": {
+            "spec_hash": "737a38ce6404b713d59da4238252f43b15192c68ea73dbcea63c66c7d4852fb3",
+            "passed": true,
+            "validated_at": "2026-11-18T12:09:34+00:00",
+            "validated_by": "minh",
+            "sample_sha256": "d764066afec1b49123ee168b0296531ea01bdaa9ac3d47f03720ae53c18bc0cb",
+            "verdict": "AC",
+            "score": 100,
+            "total_points": 100
+          },
+          "practice_revision": "df779090849d49b29689d21a90c227e3",
+          "question_id": "5f2e352fa72c428986ab949ef80b5e13",
+          "snapshot_version": 1,
+          "snapshot_at": "2026-11-18T12:13:10+00:00",
+          "order": 2
+        }
+      ]
+    },
+    "created_by": "minh",
+    "created_at": "2026-12-01T09:08:11+00:00",
+    "updated_at": "2026-12-01T09:12:03+00:00",
+    "title": "AEO",
+    "show_final_score_immediately": false,
+    "allow_pretest": true,
+    "max_pretest_runs": 20,
+    "pretest_cooldown_seconds": 2.0,
+    "submission_policy": "configurable",
+    "max_submissions": 1,
+    "distributed_at": "2026-12-01T09:08:11+00:00",
+    "started_at": "2026-12-01T09:12:03+00:00"
   }
 }

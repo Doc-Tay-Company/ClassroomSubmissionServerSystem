@@ -135,8 +135,10 @@
     if (initialized && (remaining <= 0 || exam?.read_only)) void submitWholeExam(true);
   }
 
-  async function syncServerStatus() {
-    const status = await window.cssRequest("/api/student/status");
+  async function syncServerStatus(statusOverride) {
+    const status = statusOverride || (window.cssStudentStatusSync
+      ? await window.cssStudentStatusSync.refresh()
+      : await window.cssRequest("/api/student/status"));
     window.refreshExamDeadlineClock(status.ends_at);
     if (status.completion?.finalized) { await window.completeOfficialExam(); return; }
     if (status.remaining_seconds === null || status.remaining_seconds === undefined) {
@@ -149,6 +151,11 @@
     if (serverRemaining <= 0) exam.read_only = true;
     drawCountdown();
   }
+  window.addEventListener("css:student-status", (event) => {
+    if (document.getElementById("student-code-root")) {
+      syncServerStatus(event.detail).catch((error) => reportBackgroundError("Student code realtime status", error));
+    }
+  });
 
   function resultTable(results) {
     if (!Array.isArray(results) || !results.length) return node("p", "muted", "Máy chủ không trả về check hiển thị nào.");
@@ -778,10 +785,6 @@
       initialized = true;
       drawCountdown();
       window.setInterval(drawCountdown, 1000);
-      window.setInterval(() => syncServerStatus().catch((error) => {
-        if (error.status === 401) showLoginLink();
-        reportBackgroundError("Student code status polling", error);
-      }), 5000);
       window.setInterval(() => checkpointDrafts().catch(() => {}), 5000);
     } catch (error) {
       loading.classList.add("hidden");

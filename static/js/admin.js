@@ -7,7 +7,7 @@
     if (!node) return;
     node.textContent = message;
     node.classList.remove("hidden");
-    node.style.background = error ? "#fff0f0" : "";
+    node.classList.toggle("feedback-error", Boolean(error));
   };
   const toastError = (error) => window.cssToast(error.message || "Không thể xử lý yêu cầu.", "error");
 
@@ -17,6 +17,7 @@
   let monitorRows = [];
   let monitorServerAt = Date.now();
   let monitorLoadInFlight = false;
+  let monitorOverride = null;
   const monitorHistory = new Map();
   let openHistoryKey = "";
   let openHistoryRow = null;
@@ -80,11 +81,13 @@
       } finally { state.fetching = false; }
     }));
   }
-  async function loadMonitor() { // data to display in mornitor screen
+  async function loadMonitor(fromResource = false) { // data to display in monitor screen
+    if (!fromResource && monitorResource) return monitorResource.refresh();
     if (monitorLoadInFlight) return;
     monitorLoadInFlight = true;
     try {
-      const data = await window.cssRequest("/api/admin/monitor");
+      const data = monitorOverride || await window.cssRequest("/api/admin/monitor");
+      monitorOverride = null;
       monitorRows = data.students || [];
       monitorServerAt = Date.parse(data.occurred_at) || Date.now();
       await updateMonitorExamLink();
@@ -97,6 +100,11 @@
       renderMonitor();
     } finally { monitorLoadInFlight = false; }
   }
+  const monitorResource = ($("monitor-body") || $("stat-total")) && window.cssRealtime?.createResource("monitoring", {
+    interval: 5000,
+    fetch: () => window.cssRequest("/api/admin/monitor"),
+    apply: async (data) => { monitorOverride = data; await loadMonitor(true); },
+  });
   function renderParticipants() { // data to display in select participant in exam
     const box = $("participant-list");
     if (!box) return;
@@ -156,19 +164,31 @@
   }
 
   let students = [];
-  async function loadAccounts() {
-    const data = await window.cssRequest("/api/admin/accounts");
+  let accountsResource = null;
+  function applyAccounts(data) {
     students = data.students || [];
     renderStudents();
     renderNotificationStudents();
     renderParticipants();
+  }
+  async function loadAccounts(fromResource = false) {
+    if (!fromResource && accountsResource) return accountsResource.refresh();
+    applyAccounts(await window.cssRequest("/api/admin/accounts"));
   }
   function renderStudents() {
     const body = $("accounts-body");
     if (!body) return;
     const query = ($("account-search")?.value || "").toLowerCase();
     const rows = students.filter((row) => [row.student_id, row.full_name, row.last_ip].join(" ").toLowerCase().includes(query));
-    body.innerHTML = rows.map((row) => `<tr><td class="cell-main">${escape(row.student_id)}</td><td>${escape(row.full_name)}</td><td>${row.active ? '<span class="status-pill status-green">Hoạt động</span>' : '<span class="status-pill status-red">Đã khóa</span>'}</td><td class="code-text">${escape(row.last_ip || "—")}</td><td><div class="actions-inline"><button class="btn btn-secondary btn-small" data-toggle-account="${escape(row.student_id)}">${row.active ? "Khóa" : "Mở khóa"}</button><button class="btn btn-secondary btn-small" data-reset-account="${escape(row.student_id)}">Đặt lại mật khẩu</button><button class="btn btn-secondary btn-small" data-unlock-account="${escape(row.student_id)}">Gỡ khóa login</button></div></td></tr>`).join("") || '<tr><td colspan="5" class="empty-cell">Chưa có tài khoản.</td></tr>';
+    body.innerHTML = rows.map((row) => `<tr><td class="cell-main">${escape(row.student_id)}</td><td>${escape(row.full_name)}</td><td>${row.active ? '<span class="status-pill status-green">Hoạt động</span>' : '<span class="status-pill status-red">Đã khóa</span>'}</td><td class="code-text">${escape(row.last_ip || "—")}</td><td><div class="actions-inline"><button class="btn btn-secondary btn-small" data-toggle-account="${escape(row.student_id)}">${row.active ? "Khóa" : "Mở khóa"}</button><button class="btn btn-secondary btn-small" data-reset-account="${escape(row.student_id)}">Đặt lại mật khẩu</button><button class="btn btn-secondary btn-small" data-unlock-account="${escape(row.student_id)}">Gỡ khóa login</button></div></td></tr>`).join("") || '<tr><td colspan="6" class="empty-cell">Chưa có tài khoản.</td></tr>';
+    rows.forEach((row, index) => {
+      const cell = document.createElement("td");
+      const status = document.createElement("span");
+      status.className = `status-pill ${row.logged_in ? "status-green" : "status-gray"}`;
+      status.textContent = row.logged_in ? "Online" : "Offline";
+      cell.append(status);
+      body.rows[index]?.insertBefore(cell, body.rows[index].cells[3]);
+    });
   }
   function renderNotificationStudents() {
     const box = $("notification-students");
@@ -379,6 +399,12 @@
   document.body.addEventListener("click", (event) => { const button = event.target.closest("[data-copy]"); if (button) navigator.clipboard?.writeText(button.dataset.copy); });
 
   const pageLoads = [];
+  accountsResource = $("accounts-body") && window.cssRealtime?.createResource("accounts", {
+    interval: 15000,
+    fetch: () => window.cssRequest("/api/admin/accounts"),
+    apply: applyAccounts,
+  });
+  if (accountsResource) window.addEventListener("pagehide", () => accountsResource.stop(), { once: true });
   if ($("monitor-body") || $("stat-total")) pageLoads.push(loadMonitor());
   if ($("accounts-body") || $("notification-students") || $("participant-list")) pageLoads.push(loadAccounts());
   if ($("submissions-body")) pageLoads.push(loadSubmissions());
@@ -386,5 +412,4 @@
   if ($("server-addresses")) pageLoads.push(loadServerInfo());
   if ($("distribution-mode")?.value === "custom") renderRemainderRules();
   Promise.all(pageLoads).catch(toastError);
-  window.setInterval(() => { if ($("monitor-body")) loadMonitor().catch(() => {}); }, 5000);
 })();

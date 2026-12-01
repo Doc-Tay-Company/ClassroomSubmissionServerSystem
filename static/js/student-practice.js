@@ -725,9 +725,7 @@
             scoreBadgeHtml = `
               <div class="practice-card-score">
                 <span class="practice-badge ${colorCls}"><i class="fa fa-check-circle"></i> ${pct}%</span>
-                <div class="practice-progress-bar" role="progressbar" aria-label="Practice score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${visualPct}">
-                  <div class="practice-progress-fill ${barCls}" style="width: ${visualPct}%"></div>
-                </div>
+                <progress class="practice-score-progress ${barCls}" aria-label="Practice score" max="100" value="${visualPct}">${visualPct}%</progress>
               </div>`;
           }
         }
@@ -813,9 +811,7 @@
               <span class="practice-badge ${colorCls} text-sm">${pct}%</span>
               <small class="muted">${escape(item.progress.earned_visible_points || 0)} / ${escape(item.progress.maximum_visible_points || 0)} điểm</small>
             </div>
-            <div class="practice-progress-bar">
-              <div class="practice-progress-fill ${barCls}" data-pct="${Math.min(100, Math.max(0, pct))}"></div>
-            </div>
+            <progress class="practice-score-progress ${barCls}" aria-label="Practice score" max="100" value="${Math.min(100, Math.max(0, pct))}">${Math.min(100, Math.max(0, pct))}%</progress>
           </div>
         `;
       }
@@ -1307,6 +1303,11 @@
   function init() {
     root = document.getElementById("practice-root");
     practiceAccess = window.createPracticeLock({ request: (url, options) => getBaseRequest()(url, options), root, dialog: document.getElementById("practice-lock-dialog") });
+    window.cssRealtime?.createResource("student_status", {
+      interval: 10000,
+      fetch: () => getBaseRequest()("/api/student/status"),
+      apply: (status) => practiceAccess.update(status),
+    });
     libraryView = document.getElementById("practice-library-view");
     workspaceView = document.getElementById("practice-workspace-view");
     listHost = document.getElementById("practice-catalog-list");

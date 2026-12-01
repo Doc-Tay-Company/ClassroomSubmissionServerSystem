@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Admin Dashboard · Classroom Submission Server{% endblock %}
 {% block body %}
+<meta name="css-ws-port" content="{{ websocket_port }}">
 <link rel="stylesheet" href="/static/css/admin-questions.css">
 <div class="admin-shell" data-admin-section="{{ section|default('dashboard') }}">
     <aside class="main-sidebar" aria-label="Điều hướng quản trị">
@@ -112,7 +113,7 @@
                             duyệt, không xác định chắc chắn tên máy.</p>
                     </div>
                     
-                    <div class="flex items-center justify-end gap-3" style="gap: 12px;">
+                    <div class="flex items-center justify-end gap-3 monitor-return-wrap">
                         <a class="btn btn-secondary hidden"
                         id="monitor-return-exam" href="#">
                             <i class="fa fa-arrow-left"></i> Quay lại kỳ thi
@@ -243,13 +244,14 @@
                             <th>MSSV</th>
                             <th>Họ tên</th>
                             <th>Trạng thái</th>
+                            <th>Hiện diện</th>
                             <th>IP</th>
                             <th>Thao tác</th>
                         </tr>
                         </thead>
                         <tbody id="accounts-body">
                         <tr>
-                            <td colspan="5" class="empty-cell">Đang tải…</td>
+                            <td colspan="6" class="empty-cell">Đang tải…</td>
                         </tr>
                         </tbody>
                     </table>
@@ -389,6 +391,7 @@
         <footer class="page-footer">Classroom Submission Server · Local LAN · JSON/JSONL storage</footer>
     </div>
 </div>
+<script defer src="/static/js/realtime.js"></script>
 <script defer src="/static/js/admin.js"></script>
 <script defer src="/static/js/questions.js"></script>
 <script defer src="/static/js/code-papers.js"></script>

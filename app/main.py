@@ -26,13 +26,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from .config import BASE_DIR, DATA_DIR, LOG_DIR, EXAM_DIR, UPLOAD_DIR, STATIC_DIR, TEMPLATE_DIR, HOST, PORT, SESSION_COOKIE, MAX_REQUEST_SIZE
+from .config import BASE_DIR, DATA_DIR, LOG_DIR, EXAM_DIR, UPLOAD_DIR, STATIC_DIR, TEMPLATE_DIR, HOST, PORT, WS_HOST, WS_PORT, SESSION_COOKIE, MAX_REQUEST_SIZE
 
 # Override OS-provided (e.g. Windows registry) types so scripts/styles pass nosniff checks.
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 from .accounts import parse_accounts
 from .http import inline_filename_header
+from .realtime import RealtimeService, csp_websocket_sources
+from .presence import latest_student_sessions, session_is_online
 from .storage import initialize, read_json, write_json, audit, utc_now, transaction
 from .security import hash_password, verify_password, new_session, get_session, require_user, client_ip, login_allowed, record_login_failure, clear_login_failures, logout_session, SecurityError
 from .exams import list_exam_files, distribute_exams, start_exam, start_exam_session, end_exam_session, remaining_seconds, is_active_exam_attempt
@@ -101,6 +103,62 @@ from .practice import (
 )
 
 TEMPLATES = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), autoescape=select_autoescape(["html", "xml"]))
+_realtime_service: RealtimeService | None = None
+
+
+def _notify_monitoring() -> None:
+    try:
+        if _realtime_service:
+            _realtime_service.publish_monitoring()
+    except Exception:
+        traceback.print_exc()
+
+
+def _notify_presence() -> None:
+    """Best-effort Teacher invalidation after persisted presence changes."""
+    try:
+        if _realtime_service:
+            _realtime_service.publish_presence()
+    except Exception:
+        traceback.print_exc()
+
+
+def _notify_student(student_id: str, event_type: str = "student_exam_changed") -> None:
+    try:
+        if _realtime_service:
+            _realtime_service.publish(event_type, student_id=student_id)
+    except Exception:
+        traceback.print_exc()
+
+
+def _notify_release(exam: dict, event_type: str = "student_exam_changed") -> None:
+    release = exam.get("release") or {}
+    students = set((release.get("assignments") or {}).keys()) | set((release.get("paper_assignments") or {}).keys())
+    try:
+        if _realtime_service:
+            _realtime_service.publish_students(event_type, students)
+    except Exception:
+        traceback.print_exc()
+
+
+def _notify_release_id(release_id: str, event_type: str = "student_exam_changed") -> None:
+    try:
+        assignments = read_json("assignments.json")
+        students = [sid for sid, item in assignments.items() if item.get("release_id") == release_id]
+        if _realtime_service:
+            _realtime_service.publish_students(event_type, students)
+    except Exception:
+        traceback.print_exc()
+
+
+def _notify_scheduled_ends(events) -> None:
+    for event in events or ():
+        try:
+            if _realtime_service:
+                _realtime_service.publish_students("student_completion_changed", event.get("student_ids", ()))
+                _realtime_service.publish_monitoring()
+        except Exception:
+            traceback.print_exc()
 
 class RequestData:
     def __init__(self, handler, form=None, files=None, json_body=None):
@@ -133,7 +191,7 @@ def _monitor_attempt_state(student_id: str, assignment: dict, settings: dict, no
         if release_status == "distributed":
             return "not_started", None, False, None
         if release_status == "started":
-            deadline = (release or {}).get("official_deadline")
+            deadline = (release or {}).get("scheduled_end_at") or (release or {}).get("official_deadline")
             try:
                 official_end = datetime.fromisoformat(deadline)
                 if official_end.tzinfo is None:
@@ -185,18 +243,11 @@ def monitoring_snapshot() -> dict:
     }
     monitoring_data = read_json("exam_monitoring.json")
     code_submissions = read_json("code_submissions.json")
-    latest = {}; now = datetime.now(timezone.utc)
-    for token, sess in sessions.items():
-        if sess.get("role") != "student": continue
-        sid = sess.get("user_id")
-        if sid not in latest or sess.get("last_seen", "") > latest[sid].get("last_seen", ""):
-            latest[sid] = {**sess, "session_token": token}
+    latest = latest_student_sessions(sessions); now = datetime.now(timezone.utc)
     result=[]
     for sid, student in students.items():
         sess=latest.get(sid); assignment=assignments.get(sid, {}); online=False
-        if sess and sess.get("last_seen"):
-            try: online=(now-datetime.fromisoformat(sess["last_seen"])).total_seconds() <= 45
-            except (ValueError, TypeError): pass
+        online = session_is_online(sess, now)
         records=submissions.get(sid, [])
         is_zip = bool(assignment.get("exam_file"))
         if is_zip:
@@ -271,7 +322,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+        tls_enabled = bool(os.getenv("CSS_TLS_CERT") and os.getenv("CSS_TLS_KEY"))
+        ws_sources = csp_websocket_sources(tls_enabled)
+        self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' {ws_sources}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
         self.send_header("Cache-Control", "no-store")
         for k,v in (headers or {}).items(): self.send_header(k,v)
         if cookie:
@@ -355,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
                 if sess["role"]=="admin": return self._redirect("/admin")
                 student=self._get_user_record(sess); assignment=current_exam_for(sess["user_id"]); settings=read_json("settings.json")
                 zip_state=zip_submission_eligibility(sess["user_id"],assignment,settings) if assignment and assignment.get("exam_file") and assignment.get("started_at") else None
-                return self._html(self._render("student.html",session=sess,student=student,completion=exam_completion.completion_state(sess["user_id"]),published_exams=general_exams.published_for_students(sess["user_id"]),assignment=assignment,current_exam=general_exams.assignment_exam(assignment),settings=settings,home_view=req.query.get("view",[""])[0]=="home",remaining=remaining_seconds(assignment or {}) if assignment and assignment.get("started_at") else None,zip_submission=zip_state))
+                return self._html(self._render("student.html",session=sess,student=student,completion=exam_completion.completion_state(sess["user_id"]),published_exams=general_exams.published_for_students(sess["user_id"]),assignment=assignment,current_exam=general_exams.assignment_exam(assignment),settings=settings,home_view=req.query.get("view",[""])[0]=="home",remaining=remaining_seconds(assignment or {}) if assignment and assignment.get("started_at") else None,zip_submission=zip_state,websocket_port=WS_PORT))
             if path=="/student/results":
                 sess=self._auth(req,"student"); student=self._get_user_record(sess)
                 result=exam_completion.student_results(sess["user_id"],req.query.get("exam_id",[""])[0])
@@ -365,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not sess: return self._redirect("/login")
                 if sess.get("role")!="student": raise ClientError(403,"Chỉ sinh viên mới có quyền truy cập trang luyện tập.")
                 student=self._get_user_record(sess)
-                return self._html(self._render("practice.html",session=sess,student=student))
+                return self._html(self._render("practice.html",session=sess,student=student,websocket_port=WS_PORT))
             admin_sections={
                 "/admin/dashboard":"dashboard",
                 "/admin/monitor":"monitor",
@@ -389,12 +442,12 @@ class Handler(BaseHTTPRequestHandler):
                 if section not in allowed: section="dashboard"
                 tab=req.query.get("tab", ["questions"])[0]
                 if tab not in {"questions","papers","results"}: tab="questions"
-                return self._html(self._render("admin.html",session=sess,section=section,tab=tab,exam_id=req.query.get("id",[""])[0],exam_files=list_exam_files(),settings=read_json("settings.json"),monitoring=monitoring_snapshot()))
+                return self._html(self._render("admin.html",session=sess,section=section,tab=tab,exam_id=req.query.get("id",[""])[0],exam_files=list_exam_files(),settings=read_json("settings.json"),monitoring=monitoring_snapshot(),websocket_port=WS_PORT))
             if path=="/admin/accounts-template.txt":
                 self._auth(req,"admin")
                 content="21010001|01/02/2003|Nguyen Van A\n21010002|15/08/2003|Tran Thi B\n"
                 return self._send(200,content,"text/plain; charset=utf-8",{"Content-Disposition":"attachment; filename=student_accounts_template.txt"})
-            if path=="/api/admin/monitor": self._auth(req,"admin"); return self._json(monitoring_snapshot())
+            if path=="/api/admin/monitor": self._auth(req,"admin"); _notify_scheduled_ends(general_exams.reconcile_scheduled_ends()); return self._json(monitoring_snapshot())
             if path=="/api/admin/monitor/events":
                 self._auth(req,"admin")
                 student_ids=req.query.get("student_id",[]); release_ids=req.query.get("release_id",[])
@@ -412,7 +465,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/admin/accounts":
                 self._auth(req,"admin")
                 participants=set(read_json("settings.json").get("exam_participants") or [])
-                return self._json({"students":[{"student_id":sid,"full_name":s.get("full_name"),"active":s.get("active",True),"last_ip":s.get("last_ip"),"last_seen":s.get("last_seen"),"exam_participant":sid in participants} for sid,s in read_json("students.json").items()]})
+                sessions=latest_student_sessions(read_json("sessions.json")); now=datetime.now(timezone.utc)
+                return self._json({"students":[{"student_id":sid,"full_name":s.get("full_name"),"active":s.get("active",True),"logged_in":session_is_online(sessions.get(sid),now),"last_ip":s.get("last_ip"),"last_seen":s.get("last_seen"),"exam_participant":sid in participants} for sid,s in read_json("students.json").items()]})
             if path=="/api/admin/submissions":
                 self._auth(req,"admin"); students=read_json("students.json"); records=read_json("submissions.json"); result=[]
                 assignments=read_json("assignments.json"); exams=read_json("exams.json")
@@ -474,18 +528,20 @@ class Handler(BaseHTTPRequestHandler):
                     raise ClientError(404, "Question was not found.")
                 return self._json({"question":question})
             if path=="/api/admin/exam-records":
-                self._auth(req,"admin"); return self._json({"exams":general_exams.list_exams()})
+                self._auth(req,"admin"); _notify_scheduled_ends(general_exams.reconcile_scheduled_ends()); return self._json({"exams":general_exams.list_exams()})
             if path.startswith("/api/admin/exam-records/"):
                 self._auth(req,"admin")
                 exam_id=urllib.parse.unquote(path[len("/api/admin/exam-records/"):]).strip("/")
+                _notify_scheduled_ends(general_exams.reconcile_scheduled_ends())
                 if exam_id.endswith("/preview") and exam_id.count("/")==1:
                     return self._json({"preview":general_exams.preview_exam(exam_id[:-len("/preview")])})
                 if not exam_id or "/" in exam_id: raise ClientError(404,"Không tìm thấy kỳ thi.")
                 return self._json({"exam":general_exams.get_exam(exam_id)})
             if path=="/api/admin/exam-results":
-                self._auth(req,"admin"); return self._json({"exams":general_exams.list_result_exams()})
+                self._auth(req,"admin"); _notify_scheduled_ends(general_exams.reconcile_scheduled_ends()); return self._json({"exams":general_exams.list_result_exams()})
             if path.startswith("/api/admin/exam-results/"):
                 self._auth(req,"admin")
+                _notify_scheduled_ends(general_exams.reconcile_scheduled_ends())
                 exam_id=urllib.parse.unquote(path[len("/api/admin/exam-results/"):]).strip("/")
                 if not exam_id or "/" in exam_id: raise ClientError(404,"Exam was not found.")
                 student_ids=req.query.get("student_id",[]); question_ids=req.query.get("question_id",[])
@@ -498,7 +554,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(get_admin_code_results(exam_ids[0],student_id=student_ids[0] if student_ids else None,question_id=question_ids[0] if question_ids else None))
             if path=="/api/admin/server-info":
                 self._auth(req,"admin"); addresses=self._lan_addresses(); scheme="https" if (os.getenv("CSS_TLS_CERT") and os.getenv("CSS_TLS_KEY")) else "http"
-                return self._json({"addresses":sorted(addresses),"current_url":f"{scheme}://{self.headers.get('host',f'127.0.0.1:{PORT}')}","port":PORT,"scheme":scheme})
+                return self._json({"addresses":sorted(addresses),"current_url":f"{scheme}://{self.headers.get('host',f'127.0.0.1:{PORT}')}","port":PORT,"scheme":scheme,"websocket_port":WS_PORT})
             if path=="/api/student/exam":
                 sess=self._auth(req,"student"); item=current_exam_for(sess["user_id"]); settings=read_json("settings.json")
                 if not settings.get("exam_released") or not item or item.get("release_id")!=settings.get("exam_release_id"): raise ClientError(403,"Lượt thi đã kết thúc hoặc chưa được phân phối.")
@@ -511,7 +567,8 @@ class Handler(BaseHTTPRequestHandler):
                 ctype=mimetypes.guess_type(target.name)[0] or "application/octet-stream"
                 return self._send(200,target.read_bytes(),ctype,{"Content-Disposition":inline_filename_header(target.name)})
             if path=="/api/student/status":
-                sess=self._auth(req,"student"); item=current_exam_for(sess["user_id"]); settings=read_json("settings.json")
+                sess=self._auth(req,"student"); _notify_scheduled_ends(general_exams.reconcile_scheduled_ends()); item=current_exam_for(sess["user_id"]); settings=read_json("settings.json")
+                _notify_monitoring()
                 try: exam_monitoring.flush_start_precheck(sess["user_id"])
                 except (OSError, RuntimeError): pass # Retain the durable Start outbox for retry.
                 notifications=read_json("notifications.json", [])
@@ -599,10 +656,14 @@ class Handler(BaseHTTPRequestHandler):
                 token=new_session(username,role,ip,self.headers.get("user-agent",""))
                 if role=="student":
                     students[username]["last_ip"]=ip; students[username]["last_seen"]=utc_now(); write_json("students.json",students)
+                    _notify_presence()
                 audit("auth.login_success",username,ip,{"role":role}); return self._redirect("/admin" if role=="admin" else "/",cookie=token)
             if path=="/logout":
                 sess=get_session(req)
-                if sess: logout_session(sess["token"]); audit("auth.logout",sess["user_id"],client_ip(req),{})
+                if sess:
+                    logout_session(sess["token"])
+                    if sess.get("role")=="student": _notify_presence()
+                    audit("auth.logout",sess["user_id"],client_ip(req),{})
                 return self._redirect("/login",clear_cookie=True)
             if path=="/api/admin/questions":
                 sess=self._auth(req,"admin"); payload=self._json_body(req)
@@ -727,7 +788,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(student_id,str) or not student_id: raise ClientError(400,"student_id is required.")
                 if question_id is not None and (not isinstance(question_id,str) or not question_id): raise ClientError(400,"question_id must be a non-empty string.")
                 if not isinstance(use_latest_spec,bool): raise ClientError(400,"use_latest_spec must be a boolean.")
-                return self._json({"ok":True,"result":regrade_student_exam(exam_id,student_id,sess["user_id"],client_ip(req),question_id=question_id,use_latest_spec=use_latest_spec)})
+                result=regrade_student_exam(exam_id,student_id,sess["user_id"],client_ip(req),question_id=question_id,use_latest_spec=use_latest_spec)
+                _notify_student(student_id,"student_completion_changed"); _notify_monitoring()
+                return self._json({"ok":True,"result":result})
             if path.startswith("/api/admin/code-results/") and path.endswith("/regrade"):
                 sess=self._auth(req,"admin")
                 exam_id=urllib.parse.unquote(path[len("/api/admin/code-results/"):-len("/regrade")].strip("/"))
@@ -739,7 +802,11 @@ class Handler(BaseHTTPRequestHandler):
                 use_latest_spec=payload.get("use_latest_spec",False)
                 if not isinstance(use_latest_spec,bool):
                     raise ClientError(400,"use_latest_spec must be a boolean.")
+                student_id=next((sid for sid,records in read_json("code_submissions.json").items()
+                                 if any(item.get("id")==submission_id for item in records)),None)
                 result=regrade_submission(exam_id,submission_id,sess["user_id"],client_ip(req),use_latest_spec=use_latest_spec)
+                if student_id: _notify_student(student_id,"student_completion_changed")
+                _notify_monitoring()
                 return self._json({"ok":True,"submission":result})
             if path=="/api/admin/exam-records":
                 sess=self._auth(req,"admin")
@@ -748,10 +815,25 @@ class Handler(BaseHTTPRequestHandler):
                 sess=self._auth(req,"admin"); parts=[urllib.parse.unquote(x) for x in path[len("/api/admin/exam-records/"):].strip("/").split("/")]
                 if len(parts)!=2: raise ClientError(404,"Không tìm thấy endpoint.")
                 exam_id,action=parts; actor=sess["user_id"]; ip=client_ip(req)
-                if action=="update": return self._json({"ok":True,"exam":general_exams.update_exam(exam_id,self._json_body(req),actor,ip)})
+                if action=="update":
+                    updated=general_exams.update_exam(exam_id,self._json_body(req),actor,ip)
+                    _notify_release(updated); _notify_monitoring()
+                    return self._json({"ok":True,"exam":updated})
+                if action=="schedule":
+                    _notify_scheduled_ends(general_exams.reconcile_scheduled_ends())
+                    updated=general_exams.update_schedule(exam_id,self._json_body(req),actor,ip)
+                    _notify_release(updated); _notify_monitoring()
+                    return self._json({"ok":True,"exam":updated})
                 actions={"publish":general_exams.publish_exam,"revoke":general_exams.revoke_exam,"start":general_exams.start_exam,"end":general_exams.end_exam,"copy":general_exams.copy_exam}
-                if action in actions: return self._json({"ok":True,"exam":actions[action](exam_id,actor,ip)})
-                if action=="delete": return self._json({"ok":True,**general_exams.delete_exam(exam_id,actor,ip)})
+                if action in actions:
+                    if action in {"start", "end"}: _notify_scheduled_ends(general_exams.reconcile_scheduled_ends())
+                    changed=actions[action](exam_id,actor,ip)
+                    if action in {"publish","revoke","start","end"}:
+                        _notify_release(changed); _notify_monitoring()
+                    return self._json({"ok":True,"exam":changed})
+                if action=="delete":
+                    deleted=general_exams.delete_exam(exam_id,actor,ip); _notify_monitoring()
+                    return self._json({"ok":True,**deleted})
                 raise ClientError(404,"Không tìm thấy endpoint.")
             if path=="/api/admin/accounts/import":
                 sess=self._auth(req,"admin"); text=f.get("pasted_text",""); file=req.files.get("account_file")
@@ -810,6 +892,7 @@ class Handler(BaseHTTPRequestHandler):
                 students[sid]["active"]=not students[sid].get("active",True); write_json("students.json",students)
                 if not students[sid]["active"]:
                     sessions={k:v for k,v in read_json("sessions.json").items() if not (v.get("role")=="student" and v.get("user_id")==sid)}; write_json("sessions.json",sessions)
+                _notify_presence()
                 audit("admin.account_toggled",sess["user_id"],client_ip(req),{"student_id":sid,"active":students[sid]["active"]}); return self._json({"active":students[sid]["active"]})
             if path=="/api/admin/settings":
                 sess=self._auth(req,"admin")
@@ -861,6 +944,7 @@ class Handler(BaseHTTPRequestHandler):
                         release_student_exam_scores(ended["release_id"])
                 except ValueError as e: raise ClientError(409,str(e))
                 audit("admin.exam_ended",sess["user_id"],client_ip(req),{"release_id":ended["release_id"],"ended_at":ended["ended_at"]})
+                _notify_release_id(ended["release_id"],"student_completion_changed"); _notify_monitoring()
                 return self._json({"ok":True,"note":"Lượt thi đã kết thúc; các đề đã phát của lượt cũ vẫn được giữ trong log nhưng không còn cho phép bắt đầu mới."})
             if path=="/api/admin/start-exam":
                 self._auth(req,"admin")
@@ -884,7 +968,7 @@ class Handler(BaseHTTPRequestHandler):
                     if item.get("forced_submit") or item.get("finalized_at"):
                         raise ClientError(409,"The Student attempt is already terminated.")
                     item.update({"status":"submitted","forced_submit":True,"forced_submit_at":utc_now()}); assignments[sid]=item; write_json("assignments.json",assignments)
-                audit("admin.forced_submission",sess["user_id"],client_ip(req),{"student_id":sid}); return self._json({"ok":True})
+                audit("admin.forced_submission",sess["user_id"],client_ip(req),{"student_id":sid}); _notify_student(sid,"student_completion_changed"); _notify_monitoring(); return self._json({"ok":True})
             if path.startswith("/api/admin/students/") and path.endswith("/adjust-time"):
                 sess=self._auth(req,"admin"); sid=urllib.parse.unquote(path[len("/api/admin/students/"):-len("/adjust-time")]); minutes=int(f.get("minutes","0"))
                 if minutes < -1440 or minutes > 1440: raise ClientError(400,"Số phút điều chỉnh không hợp lệ.")
@@ -898,8 +982,16 @@ class Handler(BaseHTTPRequestHandler):
                         eligible=is_active_exam_attempt(sid, settings, item)
                     if item.get("forced_submit") or item.get("finalized_at") or not eligible:
                         raise ClientError(409,"Cannot adjust time: the attempt is unstarted, expired, submitted/finalized, or the Exam has ended.")
-                    end=datetime.fromisoformat(item["ends_at"])+timedelta(minutes=minutes); item["ends_at"]=end.isoformat(timespec="seconds"); assignments[sid]=item; write_json("assignments.json",assignments)
-                audit("admin.exam_time_adjusted",sess["user_id"],client_ip(req),{"student_id":sid,"minutes":minutes}); return self._json({"ok":True,"ends_at":item["ends_at"]})
+                    timing=general_exams.release_timing(item.get("release_id"))
+                    if not timing or not timing.get("scheduled_end_at"):
+                        raise ClientError(409,"Cannot adjust time: the active Release has no scheduled cutoff.")
+                    adjustment=general_exams.adjusted_effective_deadline(item["ends_at"],minutes,timing["scheduled_end_at"])
+                    item["ends_at"]=adjustment["ends_at"]; assignments[sid]=item
+                    if adjustment["changed"]: write_json("assignments.json",assignments)
+                applied_minutes=adjustment["applied_minutes"]
+                audit("admin.exam_time_adjusted",sess["user_id"],client_ip(req),{"student_id":sid,"requested_minutes":minutes,"applied_minutes":applied_minutes,"ends_at":item["ends_at"]})
+                if adjustment["changed"]: _notify_student(sid,"student_deadline_changed"); _notify_monitoring()
+                return self._json({"ok":True,"changed":adjustment["changed"],"requested_minutes":minutes,"applied_minutes":applied_minutes,"ends_at":item["ends_at"]})
             if path=="/api/admin/notifications":
                 sess=self._auth(req,"admin"); message=f.get("message","").strip(); raw_targets=f.get("student_ids","").strip()
                 if not message or len(message)>1000: raise ClientError(400,"Nội dung thông báo không hợp lệ.")
@@ -935,18 +1027,20 @@ class Handler(BaseHTTPRequestHandler):
                 precheck=f.get("confirmed_multiple_tabs", "false")
                 if precheck not in {"true", "false"}: raise ClientError(400,"confirmed_multiple_tabs must be true or false.")
                 try:
+                    _notify_scheduled_ends(general_exams.reconcile_scheduled_ends())
                     with transaction():
                         settings=read_json("settings.json")
                         release_id=settings.get("exam_release_id")
                         timing=general_exams.release_timing(release_id) if release_id else None
                         if not timing:
-                            raise ClientError(409,"This running release has no valid official timing contract. Student Start is unavailable.")
-                        item=start_exam(sess["user_id"],f.get("exam_password",""),client_ip(req),confirmed_multiple_tabs=precheck=="true",official_deadline=timing["official_deadline"])
+                            raise ClientError(409,"This running release has no valid schedule and duration contract. Student Start is unavailable.")
+                        item=start_exam(sess["user_id"],f.get("exam_password",""),client_ip(req),confirmed_multiple_tabs=precheck=="true",duration_minutes=timing["duration_minutes"],scheduled_end_at=timing["scheduled_end_at"])
                         general_exams.record_student_start(release_id,sess["user_id"],item["started_at"])
                         try: exam_monitoring.flush_start_precheck(sess["user_id"])
                         except (OSError, RuntimeError): pass # Durable assignment outbox retries on status/repeated Start.
                 except PermissionError as e: raise ClientError(403,str(e))
                 except ValueError as e: raise ClientError(400,str(e))
+                _notify_student(sess["user_id"],"student_exam_changed"); _notify_monitoring()
                 return self._json({"ok":True,"exam_file":item["exam_file"],"started_at":item["started_at"],"ends_at":item["ends_at"],"remaining_seconds":remaining_seconds(item)})
             if path=="/api/student/code/run":
                 sess=self._auth(req,"student"); payload=self._json_body(req)
@@ -960,19 +1054,25 @@ class Handler(BaseHTTPRequestHandler):
                 question_id=payload.get("question_id"); source_code=payload.get("source_code")
                 if not isinstance(question_id,str) or not question_id: raise ClientError(400,"question_id is required.")
                 submission,graded=submit_code(sess["user_id"],question_id,source_code,client_ip(req))
+                _notify_student(sess["user_id"],"student_completion_changed" if graded else "student_exam_changed"); _notify_monitoring()
                 if not graded:
                     return self._json({"ok":False,"submission":submission},503)
                 return self._json({"ok":True,"submission":submission},201)
             if path=="/api/student/code/submit-exam":
                 sess=self._auth(req,"student"); payload=self._json_body(req)
                 if not isinstance(payload.get("automatic",False),bool): raise ClientError(422,"automatic must be a boolean.")
-                return self._json(submit_code_exam(sess["user_id"],payload.get("answers"),client_ip(req),expected_exam_id=payload.get("exam_id"),automatic=payload.get("automatic",False)))
+                result=submit_code_exam(sess["user_id"],payload.get("answers"),client_ip(req),expected_exam_id=payload.get("exam_id"),automatic=payload.get("automatic",False))
+                _notify_student(sess["user_id"],"student_completion_changed"); _notify_monitoring()
+                return self._json(result)
             if path=="/api/student/code/draft":
                 sess=self._auth(req,"student"); payload=self._json_body(req)
                 return self._json(exam_completion.save_code_drafts(sess["user_id"],payload.get("exam_id"),payload.get("answers")))
             if path=="/api/student/finalize":
                 sess=self._auth(req,"student")
+                was_finalized=exam_completion.completion_state(sess["user_id"]).get("finalized",False)
                 exam_completion.finalize_due_attempts(sess["user_id"])
+                if not was_finalized and exam_completion.completion_state(sess["user_id"]).get("finalized"):
+                    _notify_student(sess["user_id"],"student_completion_changed"); _notify_monitoring()
                 return self._json(exam_completion.completion_state(sess["user_id"]))
             if path=="/api/student/submit":
                 sess=self._auth(req,"student"); file=req.files.get("file")
@@ -982,6 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
                 try: record=accept_submission(sess["user_id"],file["filename"],data,client_ip(req))
                 except ValueError as e: raise ClientError(400,str(e))
                 zip_state=zip_submission_eligibility(sess["user_id"])
+                _notify_student(sess["user_id"],"student_exam_changed"); _notify_monitoring()
                 return self._json({"ok":True,"submission":record,"zip_submission":zip_state})
             if path=="/api/student/telemetry":
                 sess=self._auth(req,"student")
@@ -999,6 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError: tab_count=1
                 current["telemetry"]={"visibility":"hidden" if f.get("visibility")=="hidden" else "visible","focused":flag("focused",True),"tab_count":tab_count,"browser":f.get("browser","")[:80],"updated_at":utc_now(),"release_id":assignment.get("release_id")}
                 current["last_seen"]=utc_now(); sessions[token_key]=current; write_json("sessions.json",sessions)
+                _notify_monitoring()
                 return self._json({"ok":True})
             if path=="/api/student/telemetry/event":
                 sess=self._auth(req,"student")
@@ -1024,6 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
                         )
                     except exam_monitoring.MonitoringEventError as exc:
                         raise ClientError(400,str(exc)) from exc
+                if created: _notify_monitoring()
                 return self._json({"ok":True,"recorded":created,"event":event})
             if path=="/api/admin/admins":
                 sess=self._auth(req,"admin"); username=f.get("username","").strip(); password=f.get("password","")
@@ -1078,6 +1181,9 @@ def main():
     for directory in (EXAM_DIR, UPLOAD_DIR, STATIC_DIR, TEMPLATE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
     initialize()
+    general_exams.reconcile()
+    general_exams.reconcile_scheduled_ends()
+    exam_completion.finalize_due_attempts()
     jdk = None
     if os.name == "nt":
         try:
@@ -1089,6 +1195,7 @@ def main():
     print("="*66); print("CLASSROOM SUBMISSION SERVER (Python standard-library HTTP server)"); print("="*66)
     print(f"Local URL : {scheme}://127.0.0.1:{PORT}")
     for ip in sorted(Handler._lan_addresses()): print(f"LAN URL   : {scheme}://{ip}:{PORT}")
+    print(f"WebSocket : {('wss' if scheme == 'https' else 'ws')}://<same-host>:{WS_PORT} (invalidation only)")
     if not (cert and key): print("WARNING   : HTTP mode; LAN traffic is not encrypted. Use trusted TLS certs for HTTPS.")
     if jdk:
         print(f"Java JDK  : {jdk.java_version} ({jdk.home})")
@@ -1096,16 +1203,35 @@ def main():
         print("WARNING   : Code grading is unavailable outside Windows; ZIP submission remains enabled.")
     print(f"Exam dir  : {EXAM_DIR}"); print(f"Upload dir: {UPLOAD_DIR}"); print("Ctrl+C to stop. Keep this terminal open during the exam."); print("="*66)
     server=ThreadingHTTPServer((HOST,PORT),Handler); server.daemon_threads=True
+    context=None
     if cert and key:
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(cert,key); server.socket=context.wrap_socket(server.socket,server_side=True)
+    global _realtime_service
+    _realtime_service=RealtimeService()
+    try:
+        _realtime_service.start(context)
+    except Exception as exc:
+        print(f"WARNING: WebSocket realtime is unavailable ({exc}); HTTP service remains active.")
     deadline_stop=threading.Event()
     def deadlines():
         while not deadline_stop.wait(2):
-            try: exam_completion.finalize_due_attempts()
+            try:
+                _notify_scheduled_ends(general_exams.reconcile_scheduled_ends())
+                before = read_json("assignments.json")
+                candidates = [sid for sid, item in before.items() if item.get("started_at") and not item.get("finalized_at")]
+                was_finalized = {sid: exam_completion.completion_state(sid).get("finalized", False) for sid in candidates}
+                exam_completion.finalize_due_attempts()
+                for sid in candidates:
+                    if not was_finalized[sid] and exam_completion.completion_state(sid).get("finalized"):
+                        _notify_student(sid,"student_completion_changed"); _notify_monitoring()
             except Exception: traceback.print_exc()
     threading.Thread(target=deadlines,name="exam-deadlines",daemon=True).start()
     try: server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt: print("\nStopping server...")
-    finally: deadline_stop.set(); server.server_close()
+    finally:
+        deadline_stop.set()
+        if _realtime_service:
+            _realtime_service.stop()
+        server.server_close()
 
 if __name__=="__main__": main()

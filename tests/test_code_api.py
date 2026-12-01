@@ -170,6 +170,8 @@ class CodeApiTests(unittest.TestCase):
         }
         payload = {
             "title": title,
+            "scheduled_start_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="minutes"),
+            "scheduled_end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="minutes"),
             "config": {"duration_minutes": duration, "participants": participants},
             "items": [{"type": "code", "question_ids": ["echo-question"]}],
         }
@@ -186,31 +188,34 @@ class CodeApiTests(unittest.TestCase):
     def start_student(self, cookie=None):
         return self.request("POST", "/api/student/start", cookie=cookie or self.timing_student_cookies["student1"], raw_body=b"")
 
-    def set_release_deadline(self, exam_id, deadline):
+    def set_scheduled_end(self, exam_id, deadline):
         exams = storage.read_json("exams.json")
-        exams[exam_id]["release"]["official_deadline"] = deadline
+        exams[exam_id]["release"]["scheduled_end_at"] = deadline
+        exams[exam_id]["scheduled_end_at"] = deadline
         storage.write_json("exams.json", exams)
 
-    def test_teacher_start_release_timing_is_shared_and_student_start_is_idempotent(self):
+    def test_teacher_start_freezes_release_duration_and_student_start_is_idempotent(self):
         self.create_published_question("echo-question")
         exam_id, release_id = self.create_general_code_exam(duration=60)
         exam = storage.read_json("exams.json")[exam_id]
         release = exam["release"]
         official_start = datetime.fromisoformat(release["official_started_at"])
-        official_deadline = datetime.fromisoformat(release["official_deadline"])
         self.assertEqual(release["duration_minutes"], 60)
-        self.assertEqual(official_deadline - official_start, timedelta(minutes=60))
+        scheduled_end = datetime.fromisoformat(release["scheduled_end_at"])
+        self.assertGreater(scheduled_end, official_start)
         self.assertEqual(storage.read_json("settings.json")["exam_started_at"], release["official_started_at"])
         # Application startup reopens the persisted Release timing instead of
         # deriving it from the next Student's start time.
         storage.initialize()
         persisted_timing = general_exams.release_timing(release_id)
         self.assertEqual(persisted_timing["official_started_at"], release["official_started_at"])
-        self.assertEqual(persisted_timing["official_deadline"], release["official_deadline"])
+        self.assertEqual(persisted_timing["scheduled_end_at"], release["scheduled_end_at"])
+        self.assertEqual(persisted_timing["duration_minutes"], 60)
         status, first = self.start_student()
         self.assertEqual(status, 200, first)
         assignment = storage.read_json("assignments.json")["student1"]
-        self.assertEqual(assignment["ends_at"], release["official_deadline"])
+        self.assertLessEqual(datetime.fromisoformat(assignment["ends_at"]), scheduled_end)
+        self.assertEqual(datetime.fromisoformat(assignment["ends_at"]), datetime.fromisoformat(first["started_at"]) + timedelta(minutes=60))
         self.assertEqual(assignment["started_at"], first["started_at"])
         marker = storage.read_json("exams.json")[exam_id]["release"].get("student_started_at", {}).get("student1")
         self.assertEqual(marker, first["started_at"])
@@ -221,33 +226,24 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(current["ends_at"], first["ends_at"])
         self.assertEqual(storage.read_json("exams.json")[exam_id]["release"]["student_started_at"]["student1"], marker)
 
-    def test_late_student_gets_shared_deadline_and_start_at_deadline_is_rejected(self):
+    def test_student_start_after_scheduled_end_is_rejected_without_attempt(self):
         self.create_published_question("echo-question")
         students = storage.read_json("students.json")
         students["student2"] = {"active": True}
         students["student3"] = {"active": True}
         storage.write_json("students.json", students)
         exam_id, _ = self.create_general_code_exam(duration=60, participants=["student1", "student2", "student3"])
-        late_start = datetime.now(timezone.utc) - timedelta(minutes=53)
-        deadline = (late_start + timedelta(minutes=60)).isoformat(timespec="seconds")
-        exams = storage.read_json("exams.json")
-        exams[exam_id]["release"].update({"official_started_at": late_start.isoformat(timespec="seconds"), "official_deadline": deadline})
-        storage.write_json("exams.json", exams)
         status, result = self.start_student()
         self.assertEqual(status, 200, result)
-        self.assertEqual(result["ends_at"], deadline)
-        self.assertLessEqual(result["remaining_seconds"], 7 * 60)
-        status, late_student = self.start_student(self.timing_student_cookies["student2"])
-        self.assertEqual(status, 200, late_student)
-        self.assertEqual(late_student["ends_at"], deadline)
-        self.set_release_deadline(exam_id, (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="seconds"))
+        self.assertGreater(datetime.fromisoformat(result["ends_at"]), datetime.fromisoformat(result["started_at"]))
+        self.set_scheduled_end(exam_id, (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="seconds"))
         status, rejected = self.start_student(self.timing_student_cookies["student3"])
-        self.assertEqual(status, 400, rejected)
+        self.assertIn(status, {400, 409}, rejected)
         self.assertIsNone(storage.read_json("assignments.json")["student3"]["started_at"])
         self.assertNotIn("student3", storage.read_json("exams.json")[exam_id]["release"]["student_started_at"])
         self.assertNotIn("student3", storage.read_json("code_attempts.json")["attempts"])
 
-    def test_random_paper_snapshots_share_release_deadline(self):
+    def test_random_paper_students_use_release_duration_and_cutoff(self):
         students = storage.read_json("students.json")
         students.update({"student1": {"active": True}, "student2": {"active": True}})
         storage.write_json("students.json", students)
@@ -264,6 +260,8 @@ class CodeApiTests(unittest.TestCase):
         })
         payload = {
             "title": "Random Paper timing",
+            "scheduled_start_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="minutes"),
+            "scheduled_end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="minutes"),
             "config": {"duration_minutes": 60, "participants": ["student1", "student2"]},
             "items": [{"type": "code", "distribution": {"mode": "random", "paper_versions": [
                 {"paper_id": "paper-1", "paper_version_id": "paper-1:v1"},
@@ -283,26 +281,26 @@ class CodeApiTests(unittest.TestCase):
             self.assertNotEqual(paper_assignments["student1"]["code_exam_id"], paper_assignments["student2"]["code_exam_id"])
             status, started = self.request("POST", f"/api/admin/exam-records/{exam_id}/start", cookie=self.admin_cookie)
         self.assertEqual(status, 200, started)
-        base_deadline = storage.read_json("exams.json")[exam_id]["release"]["official_deadline"]
+        scheduled_end = datetime.fromisoformat(storage.read_json("exams.json")[exam_id]["release"]["scheduled_end_at"])
         for student_id in ("student1", "student2"):
             status, result = self.start_student(self.timing_student_cookies[student_id])
             self.assertEqual(status, 200, result)
             self.assertEqual(storage.read_json("assignments.json")[student_id]["release_id"], release_id)
-            self.assertEqual(result["ends_at"], base_deadline)
+            self.assertLessEqual(datetime.fromisoformat(result["ends_at"]), scheduled_end)
+            self.assertEqual(datetime.fromisoformat(result["ends_at"]), datetime.fromisoformat(result["started_at"]) + timedelta(minutes=60))
 
     def test_individual_extension_changes_only_effective_deadline_and_keeps_attempt_active(self):
         self.create_published_question("echo-question")
         exam_id, _ = self.create_general_code_exam(duration=60)
         status, started = self.start_student()
         self.assertEqual(status, 200, started)
-        official_deadline = storage.read_json("exams.json")[exam_id]["release"]["official_deadline"]
+        scheduled_end = storage.read_json("exams.json")[exam_id]["release"]["scheduled_end_at"]
         status, adjusted = self.request("POST", "/api/admin/students/student1/adjust-time", cookie=self.admin_cookie,
                                         raw_body=urllib.parse.urlencode({"minutes": 30}).encode(),
                                         content_type="application/x-www-form-urlencoded")
         self.assertEqual(status, 200, adjusted)
-        self.assertNotEqual(adjusted["ends_at"], official_deadline)
-        self.assertEqual(storage.read_json("exams.json")[exam_id]["release"]["official_deadline"], official_deadline)
-        self.set_release_deadline(exam_id, (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="seconds"))
+        self.assertEqual(adjusted["applied_minutes"], 30)
+        self.assertEqual(storage.read_json("exams.json")[exam_id]["release"]["scheduled_end_at"], scheduled_end)
         status, state = self.request("GET", "/api/student/status", cookie=self.timing_student_cookies["student1"])
         self.assertEqual(status, 200, state)
         self.assertTrue(state["active_exam_attempt"])
@@ -319,7 +317,7 @@ class CodeApiTests(unittest.TestCase):
         storage.write_json("students.json", students)
         exam_id, _ = self.create_general_code_exam(duration=60, participants=["student1", "student2"])
         deadline = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="seconds")
-        self.set_release_deadline(exam_id, deadline)
+        self.set_scheduled_end(exam_id, deadline)
         main.exam_completion.finalize_due_attempts()
         self.assertEqual(storage.read_json("code_attempts.json")["attempts"], {})
         self.assertEqual(storage.read_json("code_submissions.json"), {})
@@ -445,6 +443,9 @@ class CodeApiTests(unittest.TestCase):
         )
 
     def distribute_and_start_code_exam(self, exam_id, *, start_student=True):
+        now = datetime.now(timezone.utc)
+        scheduled_start_at = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+        scheduled_end_at = (now + timedelta(hours=2)).isoformat(timespec="seconds")
         settings = storage.read_json("settings.json")
         settings.update(exam_participants=["student-1"], exam_duration_minutes=90)
         storage.write_json("settings.json", settings)
@@ -453,6 +454,9 @@ class CodeApiTests(unittest.TestCase):
         snapshot = code_exams.get_code_exam(exam_id)
         release = {
             "release_id": distributed["release_id"],
+            "scheduled_start_at": scheduled_start_at,
+            "scheduled_end_at": scheduled_end_at,
+            "duration_minutes": 90,
             "released_at": storage.read_json("assignments.json")["student-1"]["assigned_at"],
             "applied": True,
             "assigned_count": distributed["assigned_count"],
@@ -463,6 +467,8 @@ class CodeApiTests(unittest.TestCase):
             exam_id, snapshot["title"], {**general_exams._default_config(), "participants": ["student-1"]},
             [general_exams._code_item_from_snapshot(snapshot)], "distributed", release, "admin-1", snapshot.get("created_at"),
         )
+        record["scheduled_start_at"] = scheduled_start_at
+        record["scheduled_end_at"] = scheduled_end_at
         storage.write_json("exams.json", {exam_id: record})
         general_exams.start_exam(exam_id, "admin-1", "127.0.0.1")
         if start_student:
@@ -645,6 +651,8 @@ class CodeApiTests(unittest.TestCase):
     def test_zip_only_exam_publishes_without_a_code_snapshot(self):
         payload = {
             "title": "ZIP-only exam",
+            "scheduled_start_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="minutes"),
+            "scheduled_end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="minutes"),
             "config": {"participants": ["student1"]},
             "items": [
                 {

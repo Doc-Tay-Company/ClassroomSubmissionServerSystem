@@ -64,12 +64,35 @@
     })();
     return completionNavigation;
   };
+  const statusSync = window.cssRealtime?.createResource("student_status", {
+    interval: document.getElementById("countdown") || document.getElementById("student-code-root") ? 5000 : 10000,
+    fetch: () => window.cssRequest("/api/student/status"),
+    apply: (status) => window.dispatchEvent(new CustomEvent("css:student-status", { detail: status })),
+  });
+  window.cssStudentStatusSync = statusSync;
+  window.addEventListener("css:student-status", (event) => {
+    const status = event.detail || {};
+    window.refreshExamDeadlineClock(status.ends_at);
+    const active = status.active_exam_attempt === true && !status.exam_file;
+    examTelemetry.setActive(active, active ? status.release_id : null);
+    examEntry.setStatus(status);
+    const panel = document.getElementById("student-panel");
+    if (status.completion?.finalized && panel?.dataset.homeView !== "true") { void window.completeOfficialExam(); return; }
+    if (panel?.dataset.homeView === "true") {
+      const published = (status.published_exams || []).map((item) => item.id).sort().join(",");
+      const oldPublished = (panel.dataset.published || "").split(",").filter(Boolean).sort().join(",");
+      if (status.exam_state !== (panel.dataset.examState || "idle") || published !== oldPublished ||
+          status.release_id !== (panel.dataset.assignmentRelease || "") || (!!status.assigned !== (panel.dataset.assigned === "1"))) {
+        window.location.reload();
+      }
+    }
+  });
   const heartbeat = async () => {
     if (heartbeatInFlight) return;
     heartbeatInFlight = true;
     updateTabs(); // Keep the existing page registry usable for the pre-Start check; no telemetry is sent here.
     try {
-      const status = await window.cssRequest("/api/student/status");
+      const status = statusSync ? await statusSync.refresh() : await window.cssRequest("/api/student/status");
       window.refreshExamDeadlineClock(status.ends_at);
       const activeAttempt = status.active_exam_attempt === true;
       const behaviorMonitoring = activeAttempt && !status.exam_file;
@@ -158,18 +181,12 @@
       if (remaining <= 0) countdown.textContent = "Hết giờ";
       if (remaining <= 0) void closeExpiredFileExam();
     };
+    window.addEventListener("css:student-status", (event) => {
+      const value = event.detail?.remaining_seconds;
+      if (value !== null && value !== undefined) { remaining = Math.max(0, Number(value) || 0); draw(); }
+    });
     draw();
     setInterval(() => { if (remaining > 0) remaining--; draw(); }, 1000);
-    setInterval(async () => {
-      try {
-        const status = await window.cssRequest("/api/student/status");
-        window.refreshExamDeadlineClock(status.ends_at);
-        if (status.remaining_seconds !== null) {
-          remaining = status.remaining_seconds;
-          draw();
-        }
-      } catch (error) { reportBackgroundError("Student status", error); }
-    }, 5000);
   }
 
   const form = document.getElementById("submission-form");

@@ -38,6 +38,33 @@
     return hours ? `${hours} giờ ${minutes % 60} phút` : `${minutes} phút`;
   }
 
+  function vietnamLocalInput(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(date).map((part) => [part.type, part.value]));
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+  }
+
+  function vietnamTimestamp(value) {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime())
+      ? new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", dateStyle: "short", timeStyle: "short" }).format(date)
+      : "Chưa thiết lập";
+  }
+
+  function parseVietnamInput(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || "");
+    if (!match) return NaN;
+    const [, y, mo, d, h, mi] = match.map(Number);
+    const date = new Date(Date.UTC(y, mo - 1, d, h, mi));
+    if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d || h > 23 || mi > 59) return NaN;
+    return date.getTime() - 7 * 60 * 60 * 1000;
+  }
+
   function confirmDialog(message, okLabel, danger) {
     return new Promise((resolve) => {
       const close = (value) => { overlay.remove(); resolve(value); };
@@ -132,7 +159,7 @@
       if (exam.status === "draft") buttons.push(actionButton("copy", exam, refresh), actionButton("delete", exam, refresh));
       if (exam.status === "distributed") {
         buttons.push(link(examUrl(exam.id, true), "fa-pencil", "Chỉnh sửa"), actionButton("copy", exam, refresh), actionButton("revoke", exam, refresh),
-          actionButton("start", exam, refresh, running), actionButton("delete", exam, refresh));
+          actionButton("start", exam, refresh, running || exam.can_teacher_start !== true), actionButton("delete", exam, refresh));
       }
       if (exam.status === "started") buttons.push(link("/admin?section=monitor", "fa-eye", "Giám sát"), actionButton("end", exam, refresh));
       if (exam.status === "ended") buttons.push(actionButton("copy", exam, refresh), actionButton("delete", exam, refresh));
@@ -141,7 +168,10 @@
           h("div", { class: "exam-card-head" },
             h("a", { class: "exam-card-title", href: examUrl(exam.id) }, exam.title),
             h("div", { class: "exam-card-meta" }, pill(exam.status), tagPill(exam.tag))),
-          h("p", { class: "muted" }, `${exam.config.duration_minutes} phút · ${exam.config.participants.length || "Tất cả"} sinh viên · ${parts.join(" + ") || "Chưa có bài"}`)),
+          h("p", { class: "muted" }, `${exam.config.duration_minutes} phút · ${exam.config.participants.length || "Tất cả"} sinh viên · ${parts.join(" + ") || "Chưa có bài"}`),
+          exam.scheduled_start_at || exam.release?.scheduled_start_at
+            ? h("p", { class: "fine-print muted" }, `Lịch: ${vietnamTimestamp(exam.release?.scheduled_start_at || exam.scheduled_start_at)} – ${vietnamTimestamp(exam.release?.scheduled_end_at || exam.scheduled_end_at)} (giờ Việt Nam)`)
+            : null),
         h("div", { class: "exam-card-actions" }, buttons));
       return article;
     }
@@ -162,6 +192,7 @@
       }
     }
     load();
+    window.setInterval(() => { if (!document.hidden) void load(); }, 15000);
   }
 
   // ---------------------------------------------------------------- detail page
@@ -182,6 +213,7 @@
     const statusPill = (status) => { const [label, cls] = QSTATUS[status] || [status, "status-gray"]; return h("span", { class: `status-pill ${cls}` }, label); };
     const blank = () => ({
       title: "", tag: "", duration: 90, policy: "configurable", maxSub: 1, overwrite: true, ext: ".zip", pwEnabled: false, pw: "", hasPw: false,
+      scheduledStart: "", scheduledEnd: "",
       participants: new Set(), itemType: null, code: null, zip: null, legacyConflict: null, accountQuery: "", questionQuery: "",
       pick: { search: "", language: "", mode: "", status: "published", category: "", usage: "" },
     });
@@ -193,6 +225,8 @@
         title: source.title, tag: source.tag || "", duration: c.duration_minutes, policy: c.submission_policy, maxSub: c.max_submissions,
         overwrite: c.overwrite_previous, ext: c.accepted_submission_extensions.join(" "), pwEnabled: c.password_enabled, hasPw: c.has_password,
         participants: new Set(c.participants),
+        scheduledStart: vietnamLocalInput(source.release?.scheduled_start_at || source.scheduled_start_at),
+        scheduledEnd: vietnamLocalInput(source.release?.scheduled_end_at || source.scheduled_end_at),
       });
       const items = Array.isArray(source.items) ? source.items : [];
       let unsupportedItems = [];
@@ -264,7 +298,23 @@
         accepted_submission_extensions: form.ext, password_enabled: form.pwEnabled, participants: [...form.participants],
       };
       if (form.pw) config.password = form.pw;
-      return { title: form.title, tag: form.tag, config, items, ...(exam ? { expected_revision: exam.revision || 1 } : {}) };
+      return { title: form.title, tag: form.tag, config, items,
+        scheduled_start_at: form.scheduledStart, scheduled_end_at: form.scheduledEnd,
+        ...(exam ? { expected_revision: exam.revision || 1 } : {}) };
+    }
+
+    function scheduleProblem(startValue = form.scheduledStart, endValue = form.scheduledEnd, allowEmpty = false) {
+      if (allowEmpty && !startValue && !endValue) return null;
+      const start = parseVietnamInput(startValue);
+      const end = parseVietnamInput(endValue);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) return "Hãy nhập Scheduled Start và Scheduled End hợp lệ.";
+      if (end <= start) return "Thời gian kết thúc phải sau thời gian bắt đầu.";
+      if (end - start < 60 * 60 * 1000) return "Khoảng thời gian tổ chức kỳ thi phải tối thiểu 1 giờ.";
+      const duration = Number(form.duration);
+      if (Number.isInteger(duration) && duration > 0 && duration * 60 * 1000 > end - start) {
+        return "Thời lượng làm bài không được vượt quá khung thời gian tổ chức kỳ thi.";
+      }
+      return null;
     }
 
     async function openPreview() {
@@ -351,6 +401,11 @@
         autosave.textContent = "Hãy chọn rõ loại bài để sửa bản nháp cũ trước khi lưu.";
         return;
       }
+      const scheduleError = scheduleProblem(form.scheduledStart, form.scheduledEnd, true);
+      if (scheduleError) {
+        autosave.textContent = `Chưa lưu: ${scheduleError}`;
+        return;
+      }
       autosave.textContent = "Đang chờ lưu…";
       saveTimer = setTimeout(async () => {
         try { await persist(true); } catch (error) { autosave.textContent = `Không thể tự lưu: ${errorText(error)}`; }
@@ -361,6 +416,8 @@
     function publishProblems() {
       const problems = [];
       const inRange = (value, min, max) => Number.isInteger(Number(value)) && String(value).trim() !== "" && Number(value) >= min && Number(value) <= max;
+      const scheduleError = scheduleProblem(form.scheduledStart, form.scheduledEnd, false);
+      if (scheduleError) return [["scheduledStart", scheduleError]];
       if (!form.title.trim()) problems.push(["title", "tên kỳ thi"]);
       if (!inRange(form.duration, 1, 1440)) problems.push(["duration", "thời lượng (1–1440 phút)"]);
       if (!inRange(form.maxSub, 1, 20)) problems.push(["maxSub", "số lần nộp tối đa (1–20)"]);
@@ -385,7 +442,8 @@
     function showProblems(problems) {
       showErrors = true;
       applyErrors(problems);
-      toast(`Chưa thể phát đề. Còn thiếu: ${problems.map(([, label]) => label).join("; ")}.`, true);
+      const scheduleError = problems.find(([key]) => key === "scheduledStart");
+      toast(scheduleError ? scheduleError[1] : `Chưa thể phát đề. Còn thiếu: ${problems.map(([, label]) => label).join("; ")}.`, true);
       const first = body.querySelector(".field-invalid");
       if (first) {
         first.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -460,11 +518,39 @@
           : null);
     }
 
+    function scheduleSection() {
+      return h("section", { class: "exam-form-section", "aria-label": "Lịch kỳ thi" },
+        h("h3", {}, h("i", { class: "fa fa-clock-o" }), " Lịch kỳ thi"),
+        h("p", { class: "muted fine-print" }, "Nhập theo giờ Việt Nam (Asia/Ho_Chi_Minh). Lịch tối thiểu 1 giờ, không giới hạn tối đa; thời lượng làm bài không được vượt khung lịch."),
+        h("div", { class: "exam-grid" },
+          stackField("Scheduled Start", mark("scheduledStart", h("input", { type: "datetime-local", value: form.scheduledStart, on: { input: bind("scheduledStart") } }))),
+          stackField("Scheduled End", mark("scheduledEnd", h("input", { type: "datetime-local", value: form.scheduledEnd, on: { input: bind("scheduledEnd") } }))),
+        ));
+    }
+
+    function activeScheduleSection() {
+      if (!exam || exam.status !== "started") return null;
+      const release = exam.release || {};
+      const endInput = h("input", { type: "datetime-local", value: vietnamLocalInput(release.scheduled_end_at), disabled: !exam.can_extend_schedule });
+      const save = h("button", { type: "button", class: "btn btn-primary", disabled: !exam.can_extend_schedule, on: { click: async () => {
+        if (!endInput.value) { toast("Hãy nhập Scheduled End mới.", true); return; }
+        const scheduleError = scheduleProblem(vietnamLocalInput(release.scheduled_start_at), endInput.value, false);
+        if (scheduleError) { toast(scheduleError, true); return; }
+        try {
+          const data = await post(`/${encodeURIComponent(examId)}/schedule`, { scheduled_end_at: endInput.value, expected_revision: exam.revision || 1 });
+          exam = data.exam; form = fromExam(exam); toast("Đã gia hạn Scheduled End. Deadline từng Student không thay đổi."); render();
+        } catch (error) { toast(errorText(error), true); }
+      } } }, h("i", { class: "fa fa-clock-o" }), " Gia hạn Scheduled End");
+      return h("section", { class: "exam-form-section", "aria-label": "Gia hạn lịch thi" },
+        h("h3", {}, "Lịch Release đang chạy"),
+        h("p", { class: "muted" }, `Scheduled Start: ${vietnamTimestamp(release.scheduled_start_at)} · Scheduled End: ${vietnamTimestamp(release.scheduled_end_at)}`),
+        h("div", { class: "exam-grid" }, stackField("Scheduled End mới (giờ Việt Nam)", endInput), h("div", { class: "exam-row exam-row-stack" }, h("span", {}, "Chỉ có thể gia hạn trước giờ kết thúc hiện tại."), save)));
+    }
+
     function participantsSection() {
       const count = h("span", { class: "section-badge" });
       const list = h("div", { class: "participant-list" });
       const paste = h("textarea", { rows: 6, class: "paste-input", placeholder: "Nhập mỗi dòng một MSSV hoặc phân cách bằng dấu phẩy" });
-      paste.addEventListener("input", () => { paste.style.height = "auto"; paste.style.height = `${paste.scrollHeight + 2}px`; });
       const refreshList = () => {
         const query = form.accountQuery.trim().toLowerCase();
         const known = new Set(ref.accounts.map((row) => row.student_id));
@@ -507,7 +593,6 @@
                 const ids = paste.value.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
                 ids.forEach((sid) => form.participants.add(sid));
                 paste.value = "";
-                paste.style.height = "";
                 refreshList();
                 scheduleAutosave();
               } },
@@ -664,6 +749,8 @@
     };
     const needSave = async () => {
       if (!form.title.trim()) { toast("Hãy nhập tên kỳ thi.", true); return false; }
+      const scheduleError = scheduleProblem(form.scheduledStart, form.scheduledEnd, true);
+      if (scheduleError) { toast(scheduleError, true); return false; }
       try { await persist(false); return true; } catch (error) { toast(errorText(error), true); return false; }
     };
     const handlers = {
@@ -689,7 +776,16 @@
       }),
       saveChanges: guard(async () => {
         if (!form.title.trim()) { toast("Hãy nhập tên kỳ thi.", true); return; }
-        try { await persist(false); toast("Đã lưu thay đổi và phát đề lại."); editing = false; history.replaceState(null, "", examUrl(examId)); render(); } catch (error) { toast(errorText(error), true); }
+        const scheduleError = scheduleProblem(form.scheduledStart, form.scheduledEnd, false);
+        if (scheduleError) { toast(scheduleError, true); return; }
+        try {
+          const priorReleaseId = exam?.release?.release_id;
+          await persist(false);
+          toast(priorReleaseId && exam?.release?.release_id === priorReleaseId
+            ? "Đã lưu cấu hình và lịch; Release hiện tại được giữ nguyên."
+            : "Đã lưu thay đổi và phát hành Release mới.");
+          editing = false; history.replaceState(null, "", examUrl(examId)); render();
+        } catch (error) { toast(errorText(error), true); }
       }),
       cancel: guard(async () => { form = fromExam(exam); editing = false; dirty = false; history.replaceState(null, "", examUrl(examId)); render(); }),
     };
@@ -734,7 +830,7 @@
           btn("Chỉnh sửa", "fa-pencil", "btn-secondary", () => { editing = true; history.replaceState(null, "", examUrl(examId, true)); render(); }),
           actionButton("copy", exam, (data) => { location.href = examUrl(data.exam.id); }),
           actionButton("revoke", exam, () => reload()),
-          actionButton("start", exam, () => reload(), running),
+          actionButton("start", exam, () => reload(), running || exam.can_teacher_start !== true),
           actionButton("delete", exam, () => { location.href = "/admin?section=exams"; }));
         if (running) bar.append(h("span", { class: "muted fine-print" }, "Đang có kỳ thi khác diễn ra."));
         return bar;
@@ -750,14 +846,15 @@
     function render() {
       const readOnly = mode() === "view";
       const warningText = !readOnly || !exam ? "" : exam.status === "distributed"
-        ? "Kỳ thi đã phát đề. Bấm “Chỉnh sửa” để thay đổi (đề sẽ được phát lại)."
+        ? "Kỳ thi đã phát đề. Chỉ thay đổi cấu hình nội dung mới tạo Release khác; lưu riêng lịch sẽ giữ nguyên phân công và bản chụp."
         : "Kỳ thi ở chế độ chỉ xem.";
       body.replaceChildren(...[
         h("div", { class: "exam-detail-head" },
           h("div", { class: "exam-detail-status" }, pill(exam ? exam.status : "draft"), actionBar()),
           link("/admin?section=exams", "fa-arrow-left", "Danh sách kỳ thi", "btn-ghost")),
         warningText.trim() ? h("div", { class: "alert alert-warning" }, warningText) : null,
-        h("fieldset", { class: "exam-form", disabled: readOnly }, configSection(), participantsSection(), itemTypeSelector(), codeSection(), zipSection()),
+        h("fieldset", { class: "exam-form", disabled: readOnly }, configSection(), scheduleSection(), participantsSection(), itemTypeSelector(), codeSection(), zipSection()),
+        activeScheduleSection(),
         mode() === "edit" && (!exam || exam.status === "draft") ? autosave : null,
         bottomBar(), notice,
       ].filter((node) => node !== null));
@@ -779,6 +876,21 @@
         body.replaceChildren(errorBox(error, init));
       }
     }
+    async function refreshLifecycleState() {
+      if (!examId || !exam || !["distributed", "started"].includes(exam.status) || (editing && dirty)) return;
+      try {
+        const latest = (await request(`${API}/${encodeURIComponent(examId)}`)).exam;
+        if (latest.revision !== exam.revision || latest.status !== exam.status ||
+            latest.can_teacher_start !== exam.can_teacher_start || latest.can_extend_schedule !== exam.can_extend_schedule ||
+            latest.release?.scheduled_end_at !== exam.release?.scheduled_end_at) {
+          exam = latest;
+          if (!editing) form = fromExam(exam);
+          render();
+        }
+      } catch (_) { /* The backend remains authoritative; retry on the next reconciliation. */ }
+    }
+    window.setInterval(() => { void refreshLifecycleState(); }, 15000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshLifecycleState(); });
     window.addEventListener("beforeunload", (event) => { if (dirty && mode() === "edit") event.preventDefault(); });
     init();
   }

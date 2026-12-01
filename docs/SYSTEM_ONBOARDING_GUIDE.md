@@ -113,11 +113,13 @@ A **Question** is an item in the Question Bank with code/specification, status, 
 
 Example: General Exam “Midterm” creates Release R1. Student A receives Paper snapshot X and Student B receives Y, but both belong to R1 and share its official deadline.
 
-### Teacher Start versus Student Start; two deadlines
+### Scheduled window versus Student deadline
 
-Teacher **Publish/Phát đề** creates a Release; it does not start its official clock. Teacher **Start** records `official_started_at`, `official_deadline`, and `duration_minutes` in the Release (`general_exams.py::start_exam()`). Each Student separately performs **Student Start**: the server records `assignment.started_at` and initializes effective `assignment.ends_at` from the Release deadline. A late Student gets only remaining time; first Start at/after the official deadline is rejected. A repeated Start does not grant a fresh duration.
+The Teacher configures `scheduled_start_at` and `scheduled_end_at` in Vietnam local time; the server stores UTC. The initial window must be at least 60 minutes. Publishing freezes the configured duration and allocation in a Release. Before distribution the General Exam owns the schedule; afterward the Release is authoritative.
 
-`official_deadline` is shared by that Release. `assignment.ends_at` is the effective deadline for one Student and can differ after a valid individual time adjustment. Protected operations and Completion use the effective deadline. Teacher End may terminate the Release early. Browser countdowns display these server values; they do not authorize requests.
+Teacher Start is allowed only inside the scheduled window and records `official_started_at`. It opens participation but does not begin Students' clocks. At each Student's first successful Start, the server records `assignment.started_at` and calculates `assignment.ends_at = min(started_at + duration_minutes, scheduled_end_at)`. Late Students therefore receive their own duration unless the hard Scheduled End caps it. A repeated Start does not reset either timestamp.
+
+`assignment.ends_at` is the only effective Student deadline used for countdown and attempt authorization. A valid individual adjustment changes that field only and cannot exceed Scheduled End. Extending Scheduled End does not extend existing Student deadlines. At Scheduled End, server reconciliation ends the Release and the existing Completion Engine handles started attempts; never-started Students do not receive artificial attempts. Startup reconciles overdue Releases before HTTP service begins, and the background sweep continues during operation.
 
 ### ZIP quota, accepted submission and completion
 
@@ -153,7 +155,7 @@ sequenceDiagram
   participant S as Student UI
   T->>H: POST /api/admin/exam-records/{id}/start
   H->>G: start_exam(exam_id,...)
-  G->>D: Release official start/deadline/duration
+  G->>D: Release official start + frozen duration; no shared Student deadline
   S->>H: POST /api/student/start
   H->>G: read timing; record Student start
   H->>D: assignment.started_at and assignment.ends_at
@@ -161,7 +163,7 @@ sequenceDiagram
   H-->>S: current state, effective deadline, remaining time
 ```
 
-Teacher Start freezes the Release clock. Student Start is a separate eligibility/attempt operation. `app/main.py` routes it through `general_exams.release_timing()`, `record_student_start()`, and `exams.start_exam()`. Valid individual time adjustment changes only that Student's effective `assignment.ends_at`; it does not change the Release deadline or other Students. Repeat Start/refresh restores the stored state, not a new allowance.
+The Release schedule is the cutoff. Teacher Start records the official start inside that window. Student Start is a separate eligibility/attempt operation. `app/main.py` routes it through `general_exams.release_timing()`, `record_student_start()`, and `exams.start_exam()`. A valid individual time adjustment changes only that Student's effective `assignment.ends_at`, capped by Scheduled End; it does not change other Students' deadlines. Repeat Start/refresh restores the stored state, not a new allowance.
 
 ### Flow 3 — Student ZIP submission
 
@@ -249,23 +251,24 @@ Server persistence is authoritative for deadlines and authorization. Browser cou
 
 ## F. HTTP communication and realtime baseline
 
-Current communication is same-origin HTTP request/response; no WebSocket or Socket.IO transport is implemented. Keep these mechanisms distinct:
+HTTP remains the command, content, and authoritative-snapshot channel. A dedicated same-process WebSocket listener sends small authenticated invalidations; recipients refetch through existing HTTP APIs. Adaptive polling keeps periodic reconciliation active while the socket is healthy and after it disconnects. Keep these mechanisms distinct:
 
 1. **HTTP Polling:** browser sends requests periodically for current server state.
-2. **Local UI timer:** JavaScript animates a countdown between polls; it does not authorize work or change the server deadline.
-3. **Server background sweep:** Python checks due attempts independently of browser requests.
+2. **WebSocket invalidation:** tells a role-authorized Teacher or the assigned Student that state may have changed; it contains no exam content and is not authoritative.
+3. **Local UI timer:** JavaScript animates a countdown between polls; it does not authorize work or change the server deadline.
+4. **Server background sweep:** Python checks due attempts independently of browser requests.
 
 | Consumer | Endpoint/trigger | Interval | Authority and recovery |
 |---|---|---:|---|
-| `student.js::heartbeat()` | `GET /api/student/status`; immediate, focus/visibility | ~10 s + events | Session/presence and attempt state; reconnect polls current server record. |
-| Student countdown | status synchronization | ~5 s; local 1 s UI tick | Effective `assignment.ends_at`; reload restores server time. |
+| `student.js::heartbeat()` | Shared `GET /api/student/status`; immediate, focus/visibility | ~10 s heartbeat + events | Updates HTTP session `last_seen`; socket state does not change Online/Offline. |
+| Student status/countdown | Same single-flight status resource, including Code Exam and Practice Lock | ~5 s for official attempt; ~10 s on shell/Practice; local countdown tick remains 1 s | Server assignment, effective `assignment.ends_at`, completion and Practice Lock; event, focus, reconnect or page reload forces HTTP reconciliation. Successful event sync resets that resource's next periodic poll. |
 | Code draft checkpoint | `POST /api/student/code/draft` | ~5 s and editor debounce | Server-accepted draft in `code_attempts.json`. |
-| `admin.js::loadMonitor()` | `GET /api/admin/monitor` | ~5 s | Current assignments, presence, quota and event summary. Event API is sequence-triggered. |
+| `admin.js::loadMonitor()` | `GET /api/admin/monitor`; `GET /api/admin/monitor/events` when sequence advances; `monitoring_changed` invalidations | ~5 s periodic reconciliation, reset after successful invalidation sync | Current assignments, 45-second `last_seen` presence, quota and event summary. Event API remains sequence/cursor-triggered. |
 | Practice catalog | questions + progress endpoints | ~15 s while visible | Server catalog/progress; page refresh fetches again. |
 | Practice run status | `GET /api/student/practice/questions/{id}/run-status` | ~1 s during active run; slower retry after errors | Process-local run reservation; persisted progress is separate. |
 | Completion sweep | `main()` → `finalize_due_attempts()` | wakes ~2 s; sequential processing | Server deadline; actual completion can be later, especially during sync grading. |
 
-Teacher sees accepted Student changes at the next Monitoring poll, not through immediate server push. Disconnection means unsent editor changes/events/uploads have not reached the server; reconnect recovers persisted state, not unsent browser data. The polling details are in [Architecture](ARCHITECTURE.md); this guide does not assess a socket migration.
+The default WebSocket port is `8765`; `CSS_WS_HOST`, `CSS_WS_PORT`, `CSS_WS_ALLOWED_ORIGINS`, and `CSS_WS_MAX_CONNECTIONS` configure the listener. It reuses HTTPS TLS configuration and the page Origin allowlist also determines the exact WebSocket `connect-src` CSP hosts. Firewall must allow both HTTP and WebSocket ports on the trusted LAN. Missing listener availability is logged and does not stop HTTP. Disconnection means unsent editor changes/events/uploads have not reached the server; reconnect forces HTTP reconciliation. The implementation details are in [Architecture](ARCHITECTURE.md) and deployment settings in [README](../README.md#12-network--tls).
 
 ## G. Developer navigation and safe modification
 
@@ -303,6 +306,6 @@ Before changing files, inspect `git status` and applicable `AGENTS.md`; preserve
 - **Owner decisions:** DECISIONS.md separates approved requirements from source observations.
 - **Historical reports:** telemetry audit, merge audits/contracts/handoffs and `docs/archieve/` describe earlier snapshots; do not treat them as current behavior if source differs.
 - **Legacy baseline:** `SPECIFICATION.md` is a historical baseline, not the full current contract.
-- **Future:** WebSocket/realtime migration is not implemented or designed by this guide.
+- **Current realtime implementation:** same-process WebSocket invalidations and adaptive HTTP reconciliation are described in [Architecture](ARCHITECTURE.md#46-http-polling-websocket-invalidation-local-timers-and-server-work). This is an invalidation channel, not a replacement for HTTP APIs.
 
 See [docs/README.md](README.md) for the documentation index and ownership/reading guidance.

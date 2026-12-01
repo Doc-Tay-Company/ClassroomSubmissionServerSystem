@@ -169,7 +169,7 @@ def persist_distribution(mode: str, config: dict, assignments: dict, code_exam_i
     audit("exam.distributed", "admin", None, {"release_id": release_id, "mode": mode, "student_count": len(persisted), "exam_count": len(set(assignments.values()))})
     return {"release_id": release_id, "assigned_count": len(assignments), "distribution": assignments}
 
-def start_exam(student_id: str, supplied_password: str | None = None, ip: str | None = None, *, confirmed_multiple_tabs: bool = False, official_deadline: str | None = None) -> dict:
+def start_exam(student_id: str, supplied_password: str | None = None, ip: str | None = None, *, confirmed_multiple_tabs: bool = False, duration_minutes: int | None = None, scheduled_end_at: str | None = None, now: datetime | None = None) -> dict:
     settings = read_json("settings.json")
     if settings.get("exam_state") != "started":
         raise ValueError("Giảng viên chưa bắt đầu kỳ thi.")
@@ -186,20 +186,27 @@ def start_exam(student_id: str, supplied_password: str | None = None, ip: str | 
             write_json("assignments.json", assignments)
         return item
 
-    now = datetime.now(timezone.utc)
-    if official_deadline:
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+    if scheduled_end_at:
         try:
-            deadline = datetime.fromisoformat(official_deadline)
-            if deadline.tzinfo is None:
-                deadline = deadline.replace(tzinfo=timezone.utc)
-            deadline = deadline.astimezone(timezone.utc)
+            scheduled_end = datetime.fromisoformat(scheduled_end_at)
+            if scheduled_end.tzinfo is None:
+                scheduled_end = scheduled_end.replace(tzinfo=timezone.utc)
+            scheduled_end = scheduled_end.astimezone(timezone.utc)
         except (TypeError, ValueError) as exc:
-            raise ValueError("Official exam deadline is invalid.") from exc
-        if now >= deadline:
-            raise ValueError("Kỳ thi đã hết thời gian bắt đầu.")
+            raise ValueError("Scheduled End is invalid.") from exc
+        if now >= scheduled_end:
+            raise ValueError("Scheduled End đã đến; bạn không thể bắt đầu kỳ thi.")
+        try:
+            duration = int(duration_minutes if duration_minutes is not None else settings.get("exam_duration_minutes", 90))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Exam duration is invalid.") from exc
+        if not 1 <= duration <= 1440:
+            raise ValueError("Exam duration is invalid.")
+        deadline = min(now + timedelta(minutes=duration), scheduled_end)
     else:
-        # Compatibility for non-General-Exam callers; supported official timing
-        # always supplies the frozen Release deadline.
+        # Compatibility for non-General-Exam internal callers. The supported
+        # General Exam route always supplies frozen duration and Scheduled End.
         duration = max(1, min(int(settings.get("exam_duration_minutes", 90)), 24 * 60))
         deadline = now + timedelta(minutes=duration)
     item["started_at"] = now.isoformat(timespec="seconds")
@@ -229,21 +236,24 @@ def start_exam_session(*, started_at: str | None = None, duration_minutes: int |
     audit("exam.started_by_admin", "admin", None, {"release_id": settings.get("exam_release_id")})
     return settings
 
-def end_exam_session() -> dict:
+def end_exam_session(*, ended_at: str | None = None, expected_release_id: str | None = None) -> dict:
     """End the running exam: close code exam, clear release fields, mark unfinished assignments ended."""
     settings = read_json("settings.json")
     old = settings.get("exam_release_id")
     if not settings.get("exam_released") or not old:
         raise ValueError("Hiện không có kỳ thi đang diễn ra.")
-    transition_code_exam(old, "ended")
+    if expected_release_id and old != expected_release_id:
+        raise ValueError("The active release changed before it could be ended.")
+    transition_code_exam(old, "ended", ended_at=ended_at)
     settings.update({"exam_state": "ended", "exam_released": False, "exam_release_id": None, "exam_release_at": None})
     write_json("settings.json", settings)
     assignments = read_json("assignments.json")
-    ended = utc_now()
+    ended = ended_at or utc_now()
     for item in assignments.values():
         if item.get("release_id") == old and item.get("status") != "submitted":
             item["status"] = "ended"
-            item["ends_at"] = ended
+            if item.get("started_at"):
+                item["ends_at"] = ended
     write_json("assignments.json", assignments)
     return {"release_id": old, "ended_at": ended}
 

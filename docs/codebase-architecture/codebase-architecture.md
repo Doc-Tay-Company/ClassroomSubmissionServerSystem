@@ -232,7 +232,7 @@ No independent client executable, peer-to-peer link, separate grading listener, 
 
 The browser opens a normal TCP connection, sends an HTTP request with cookie/body, and receives one response. Session state is represented by a random cookie token; server-side JSON is keyed by a SHA-256 digest. The code sets HttpOnly and SameSite=Strict, Max-Age 43200, and adds Secure only if TLS certificate and key env vars are configured. TLS wraps the listener socket when both `CSS_TLS_CERT` and `CSS_TLS_KEY` are present.
 
-There is no custom connection registry, WebSocket, or server-push transport. The Student frontend polls status over HTTP and sends attempt-scoped telemetry snapshots/events over ordinary HTTP; monitoring and notification refresh also use polling.
+The same process runs a dedicated `websockets==15.0.1` listener for authenticated invalidation messages; HTTP APIs remain authoritative for commands and state. Student status, telemetry, uploads, and Monitoring snapshots/history continue over HTTP. See [current polling and WebSocket details](../ARCHITECTURE.md#46-http-polling-websocket-invalidation-local-timers-and-server-work). This section describes transport setup, not a separate source of business state.
 
 ## Concurrency and resource lifecycle
 
@@ -240,12 +240,12 @@ There is no custom connection registry, WebSocket, or server-push transport. The
 - JSON read-modify-write locking is via a process-global `threading.RLock`; this does not coordinate across processes.
 - Code execution has a distinct `threading.BoundedSemaphore`; `CSS_MAX_CONCURRENT_CODE_RUNS` defaults to 2 and is clamped to 1..16.
 - Runner processes are launched from request-handling work and have time/output/memory bounds depending on runner and platform. Windows Job Object assignment is part of the Windows process path.
-- The Student client has an HTTP status heartbeat; there is no separate socket-level heartbeat or reconnect protocol. Socket/server shutdown is handled in `main()`'s `finally` by `server.server_close()` after `serve_forever` ends.
+- The Student client retains HTTP status heartbeat and adaptive polling; WebSocket reconnect forces HTTP reconciliation. `main()` stops the realtime listener and closes HTTP in its shutdown path.
 - There is no distributed synchronization or queue when work exceeds the code-run semaphore; pretest path returns a busy response.
 
 ## Diagrams
 
-The transport is HTTP polling and request/response; separate diagram files are not present in this checkout.
+The transport combines HTTP request/response and polling with WebSocket invalidations; separate diagram files are not present in this checkout.
 
 ## Unknown / environment-dependent
 

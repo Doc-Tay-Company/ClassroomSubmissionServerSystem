@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import copy
 import random
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from collections.abc import Mapping
 
 from .code_exams import (
@@ -44,6 +46,11 @@ STATUSES = ("draft", "distributed", "started", "ended")
 TAGS = ("", "midterm", "final")
 ITEM_TYPES = ("code", "zip")
 DISTRIBUTION_MODES = ("random", "selected", "parity", "custom")
+try:
+    EXAM_TIMEZONE = ZoneInfo("Asia/Ho_Chi_Minh")
+except ZoneInfoNotFoundError:  # Windows Python may not ship the IANA database.
+    EXAM_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
+MIN_SCHEDULE_WINDOW = timedelta(minutes=60)
 
 
 class ExamError(Exception):
@@ -81,6 +88,77 @@ def _string_list(value, label: str) -> list[str]:
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ExamError(f"{label} phải là danh sách chuỗi.")
     return list(dict.fromkeys(item.strip() for item in value if item.strip()))
+
+
+def _parse_schedule_time(value, label: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ExamError(f"{label} là bắt buộc.", 422, [label])
+    value = value.strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?", value):
+        raise ExamError(f"{label} phải là ngày giờ ISO hợp lệ.", 422, [label])
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ExamError(f"{label} không hợp lệ.", 422, [label]) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=EXAM_TIMEZONE)
+    return parsed.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def _normalize_schedule(payload, base: dict | None) -> dict:
+    raw_start = payload.get("scheduled_start_at", (base or {}).get("scheduled_start_at"))
+    raw_end = payload.get("scheduled_end_at", (base or {}).get("scheduled_end_at"))
+    if raw_start in (None, "") and raw_end in (None, ""):
+        return {"scheduled_start_at": None, "scheduled_end_at": None}
+    start = _parse_schedule_time(raw_start, "scheduled_start_at")
+    end = _parse_schedule_time(raw_end, "scheduled_end_at")
+    if end <= start:
+        raise ExamError("Thời gian kết thúc phải sau thời gian bắt đầu.", 422, ["scheduled_end_at"])
+    if end - start < MIN_SCHEDULE_WINDOW:
+        raise ExamError("Khoảng thời gian tổ chức kỳ thi phải tối thiểu 1 giờ.", 422, ["scheduled_start_at", "scheduled_end_at"])
+    return {
+        "scheduled_start_at": start.isoformat(timespec="seconds"),
+        "scheduled_end_at": end.isoformat(timespec="seconds"),
+    }
+
+
+def _validate_duration_fits_schedule(duration_minutes: int, scheduled_start_at, scheduled_end_at) -> None:
+    start = _utc_datetime(scheduled_start_at)
+    end = _utc_datetime(scheduled_end_at)
+    if start is None or end is None:
+        return
+    if int(duration_minutes) * 60 > (end - start).total_seconds():
+        raise ExamError(
+            "Thời lượng làm bài không được vượt quá khung thời gian tổ chức kỳ thi.",
+            422,
+            ["duration"],
+        )
+
+
+def _utc_datetime(value) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def adjusted_effective_deadline(current_end: str, requested_minutes: int, scheduled_end: str) -> dict:
+    """Calculate a Student deadline adjustment without exceeding the Release cutoff."""
+    current = _utc_datetime(current_end)
+    cutoff = _utc_datetime(scheduled_end)
+    if current is None or cutoff is None:
+        raise ExamError("Không thể xác định deadline hoặc Scheduled End.", 409)
+    result = min(current + timedelta(minutes=int(requested_minutes)), cutoff)
+    return {
+        "ends_at": result.isoformat(timespec="seconds"),
+        "applied_minutes": round((result - current).total_seconds() / 60, 2),
+        "changed": result != current,
+    }
 
 
 # ---------------------------------------------------------------- normalization
@@ -252,6 +330,13 @@ def _normalize_items(raw, base_items: list[dict]) -> list[dict]:
 def _normalize(payload, base: dict | None) -> dict:
     if not isinstance(payload, Mapping):
         raise ExamError("Dữ liệu kỳ thi phải là một object JSON.")
+    # Validate schedule input first so its specific errors take precedence over
+    # unrelated title, configuration, or content validation.
+    schedule = _normalize_schedule(payload, base)
+    config = _normalize_config(payload.get("config"), base["config"] if base else _default_config())
+    _validate_duration_fits_schedule(
+        config["duration_minutes"], schedule["scheduled_start_at"], schedule["scheduled_end_at"]
+    )
     title = payload.get("title", base["title"] if base else None)
     if not isinstance(title, str) or not title.strip() or len(title.strip()) > 200:
         raise ExamError("Tên kỳ thi phải có từ 1 đến 200 ký tự.")
@@ -259,9 +344,8 @@ def _normalize(payload, base: dict | None) -> dict:
     tag = "" if tag is None else tag
     if tag not in TAGS:
         raise ExamError("Nhãn kỳ thi chỉ có thể là Giữa kỳ hoặc Cuối kỳ.")
-    config = _normalize_config(payload.get("config"), base["config"] if base else _default_config())
     items = _normalize_items(payload["items"], base["items"] if base else []) if "items" in payload else (base["items"] if base else [])
-    return {"title": title.strip(), "tag": tag, "config": config, "items": items}
+    return {"title": title.strip(), "tag": tag, "config": config, "items": items, **schedule}
 
 
 # ---------------------------------------------------------------- storage helpers
@@ -577,14 +661,9 @@ def _remaining(exam: dict, assignments: dict) -> int | None:
     release = exam.get("release")
     if exam["status"] != "started" or not release:
         return None
-    if release.get("official_deadline"):
-        try:
-            deadline = datetime.fromisoformat(release["official_deadline"])
-            if deadline.tzinfo is None:
-                deadline = deadline.replace(tzinfo=timezone.utc)
-            return max(0, int((deadline.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()))
-        except (TypeError, ValueError):
-            return None
+    deadline = _utc_datetime(release.get("scheduled_end_at") or release.get("official_deadline"))
+    if deadline:
+        return max(0, int((deadline - datetime.now(timezone.utc)).total_seconds()))
     values = [
         remaining_seconds(item)
         for item in assignments.values()
@@ -605,8 +684,20 @@ def _public(exam: dict, assignments: dict | None = None) -> dict:
             "release_id", "released_at", "applied", "assigned_count",
             "distribution_mode", "paper_pool", "paper_distribution_summary",
             "official_started_at", "official_deadline", "duration_minutes",
+            "scheduled_start_at", "scheduled_end_at", "ended_at", "ended_processed_at", "end_reason",
         )
         result["release"] = {key: release[key] for key in visible_release_keys if key in release}
+    schedule_start = _utc_datetime(result.get("scheduled_start_at") or (release or {}).get("scheduled_start_at"))
+    schedule_end = _utc_datetime((release or {}).get("scheduled_end_at") or result.get("scheduled_end_at"))
+    now = datetime.now(timezone.utc)
+    settings = read_json("settings.json")
+    result["server_time"] = now.isoformat(timespec="seconds")
+    result["can_teacher_start"] = bool(
+        result.get("status") == "distributed" and schedule_start and schedule_end
+        and schedule_start <= now < schedule_end
+        and settings.get("exam_state") != "started" and not settings.get("exam_released")
+    )
+    result["can_extend_schedule"] = bool(result.get("status") == "started" and schedule_start and schedule_end and now < schedule_end)
     result["remaining_seconds"] = _remaining(exam, assignments if assignments is not None else read_json("assignments.json"))
     return result
 
@@ -697,13 +788,13 @@ def get_exam_results(exam_id: str, *, student_id: str | None = None, question_id
     markers_available = isinstance(started_markers, Mapping)
     result_owners = set(grouped) if student_id is None else ({student_id} if student_id in grouped else set())
     owner_ids = sorted(roster | result_owners)
-    official_deadline = release.get("official_deadline")
+    scheduled_end_at = release.get("scheduled_end_at") or release.get("official_deadline")
     can_still_start = exam.get("status") == "distributed"
     if exam.get("status") == "started":
         can_still_start = False
-    if exam.get("status") == "started" and official_deadline:
+    if exam.get("status") == "started" and scheduled_end_at:
         try:
-            deadline = datetime.fromisoformat(official_deadline)
+            deadline = datetime.fromisoformat(scheduled_end_at)
             if deadline.tzinfo is None:
                 deadline = deadline.replace(tzinfo=timezone.utc)
             can_still_start = datetime.now(timezone.utc) < deadline.astimezone(timezone.utc)
@@ -923,6 +1014,8 @@ def create_exam(payload, actor: str, ip: str) -> dict:
         "updated_at": now,
         "config": fields["config"],
         "items": fields["items"],
+        "scheduled_start_at": fields["scheduled_start_at"],
+        "scheduled_end_at": fields["scheduled_end_at"],
         "release": None,
     }
     with transaction():
@@ -934,6 +1027,18 @@ def create_exam(payload, actor: str, ip: str) -> dict:
 
 
 def _validate_publishable(exam: dict) -> None:
+    schedule_start = _utc_datetime(exam.get("scheduled_start_at"))
+    schedule_end = _utc_datetime(exam.get("scheduled_end_at"))
+    if not schedule_start or not schedule_end:
+        raise ExamError("Hãy nhập Scheduled Start và Scheduled End hợp lệ.", 422, ["scheduled_start_at", "scheduled_end_at"])
+    if schedule_end <= schedule_start:
+        raise ExamError("Thời gian kết thúc phải sau thời gian bắt đầu.", 422, ["scheduled_end_at"])
+    if schedule_end - schedule_start < MIN_SCHEDULE_WINDOW:
+        raise ExamError("Khoảng thời gian tổ chức kỳ thi phải tối thiểu 1 giờ.", 422, ["scheduled_start_at", "scheduled_end_at"])
+    _validate_duration_fits_schedule(
+        exam["config"]["duration_minutes"], exam.get("scheduled_start_at"), exam.get("scheduled_end_at")
+    )
+
     problems: list[tuple[str, str]] = []
     config = exam["config"]
     if not str(exam.get("title", "")).strip():
@@ -954,6 +1059,75 @@ def _validate_publishable(exam: dict) -> None:
 
 
 SUPPORTED_CODE_KINDS = {("java", "reflection"), ("java", "stdio"), ("python", "stdio")}
+
+
+def _validate_schedule_edit(exam: dict, fields: dict, now: datetime, *, active: bool) -> None:
+    old_release = exam.get("release") or {}
+    old_start = _utc_datetime(old_release.get("scheduled_start_at") or exam.get("scheduled_start_at"))
+    old_end = _utc_datetime(old_release.get("scheduled_end_at") or exam.get("scheduled_end_at"))
+    new_start = _utc_datetime(fields.get("scheduled_start_at"))
+    new_end = _utc_datetime(fields.get("scheduled_end_at"))
+    if new_start is None and new_end is None:
+        if old_start or old_end:
+            raise ExamError("Không thể xóa lịch đã được thiết lập.", 409, ["scheduled_start_at", "scheduled_end_at"])
+        return
+    if new_start is None or new_end is None:
+        raise ExamError("Hãy nhập Scheduled Start và Scheduled End hợp lệ.", 422, ["scheduled_start_at", "scheduled_end_at"])
+    if new_end <= new_start:
+        raise ExamError("Thời gian kết thúc phải sau thời gian bắt đầu.", 422, ["scheduled_end_at"])
+    if new_end - new_start < MIN_SCHEDULE_WINDOW:
+        raise ExamError("Khoảng thời gian tổ chức kỳ thi phải tối thiểu 1 giờ.", 422, ["scheduled_start_at", "scheduled_end_at"])
+    if active:
+        if old_start is None or new_start != old_start:
+            raise ExamError("Scheduled Start không thể thay đổi sau khi Teacher Start.", 409, ["scheduled_start_at"])
+        if old_end is None or now >= old_end:
+            raise ExamError("Không thể gia hạn lịch sau khi Scheduled End đã đến.", 409, ["scheduled_end_at"])
+        if new_end <= old_end:
+            raise ExamError("Khi kỳ thi đang diễn ra, Scheduled End chỉ có thể được gia hạn.", 409, ["scheduled_end_at"])
+
+
+def update_schedule(exam_id: str, payload, actor: str, ip: str, *, now: datetime | None = None) -> dict:
+    """Update only schedule metadata while preserving Release allocation/snapshots."""
+    with transaction():
+        # Read the authoritative clock after acquiring the shared lock so a
+        # request queued across the old cutoff cannot extend an ended Release.
+        current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        reconcile()
+        reconcile_scheduled_ends(current_time)
+        exams = _load()
+        exam = _must(exams, exam_id)
+        expected_revision = payload.get("expected_revision") if isinstance(payload, Mapping) else None
+        if isinstance(expected_revision, bool) or not isinstance(expected_revision, int):
+            raise ExamError("expected_revision is required", 422, ["expected_revision"])
+        if expected_revision != int(exam.get("revision", 1)):
+            raise ExamError("This exam changed since it was opened. Reload before saving.", 409, ["revision"])
+        if exam.get("status") == "ended":
+            raise ExamError("Không thể chỉnh lịch để mở lại kỳ thi đã kết thúc.", 409)
+        if exam.get("status") not in {"draft", "distributed", "started"}:
+            raise ExamError("Trạng thái kỳ thi không cho phép chỉnh lịch.", 409)
+        schedule_base = copy.deepcopy(exam)
+        if exam.get("release"):
+            schedule_base["scheduled_start_at"] = exam["release"].get("scheduled_start_at") or exam.get("scheduled_start_at")
+            schedule_base["scheduled_end_at"] = exam["release"].get("scheduled_end_at") or exam.get("scheduled_end_at")
+        fields = _normalize_schedule(payload, schedule_base)
+        _validate_duration_fits_schedule(
+            exam["config"]["duration_minutes"], fields["scheduled_start_at"], fields["scheduled_end_at"]
+        )
+        active = exam.get("status") == "started"
+        _validate_schedule_edit(exam, fields, current_time, active=active)
+        updated = copy.deepcopy(exam)
+        updated.update(fields)
+        if updated.get("release"):
+            updated["release"].update(fields)
+        _touch(updated)
+        exams[exam_id] = updated
+        write_json("exams.json", exams)
+    audit("exam.schedule_updated", actor, ip, {
+        "exam_id": exam_id, "release_id": (updated.get("release") or {}).get("release_id"),
+        "scheduled_start_at": updated.get("scheduled_start_at"),
+        "scheduled_end_at": (updated.get("release") or {}).get("scheduled_end_at", updated.get("scheduled_end_at")),
+    })
+    return _public(updated)
 
 
 def _check_code_questions(code_item: dict) -> None:
@@ -1140,6 +1314,9 @@ def _build_release(exam: dict, actor: str, ip: str) -> dict:
     release = {
         "release_id": release_id,
         "released_at": utc_now(),
+        "scheduled_start_at": exam.get("scheduled_start_at"),
+        "scheduled_end_at": exam.get("scheduled_end_at"),
+        "duration_minutes": int(config["duration_minutes"]),
         "applied": False,
         "assigned_count": len(assignments),
         "assignments": assignments,
@@ -1193,6 +1370,7 @@ def _check_new_code_questions(old_item: dict | None, new_item: dict | None) -> N
 def update_exam(exam_id: str, payload, actor: str, ip: str) -> dict:
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         exam = _must(exams, exam_id)
         expected_revision = payload.get("expected_revision") if isinstance(payload, Mapping) else None
@@ -1209,17 +1387,25 @@ def update_exam(exam_id: str, payload, actor: str, ip: str) -> dict:
         _check_new_code_questions(_item(exam, "code"), _item({"items": fields["items"]}, "code"))
         updated = {**copy.deepcopy(exam), **fields}
         if exam["status"] == "distributed":
-            old_code = _item(exam, "code")
+            _validate_schedule_edit(exam, fields, datetime.now(timezone.utc), active=False)
+            schedule_only = all(fields[key] == exam.get(key) for key in ("title", "tag", "config", "items"))
             release_id = exam["release"].get("release_id")
-            if exam.get("started_at") or exam.get("ended_at") or _has_release_activity(release_id):
-                raise ExamError("Student activity exists for this release; its configuration and historical data cannot be changed.", 409)
-            old_code_ids = _code_exam_ids(old_code)
-            updated["release"] = _build_release(updated, actor, ip)
-            new_code = _item(updated, "code")
+            if schedule_only:
+                updated["release"] = copy.deepcopy(exam["release"])
+                updated["release"].update({key: fields[key] for key in ("scheduled_start_at", "scheduled_end_at")})
+            else:
+                if exam.get("started_at") or exam.get("ended_at") or _has_release_activity(release_id):
+                    raise ExamError("Student activity exists for this release; its configuration and historical data cannot be changed.", 409)
+                old_code = _item(exam, "code")
+                old_code_ids = _code_exam_ids(old_code)
+                updated["release"] = _build_release(updated, actor, ip)
+                new_code = _item(updated, "code")
+        else:
+            _validate_schedule_edit(exam, fields, datetime.now(timezone.utc), active=False)
         _touch(updated)
         exams[exam_id] = updated
         write_json("exams.json", exams)
-        if exam["status"] == "distributed":
+        if exam["status"] == "distributed" and not schedule_only:
             _synchronize_prestart_assignments(release_id, updated["release"], updated)
             for old_code_id in old_code_ids - _code_exam_ids(new_code):
                 discard_code_exam(old_code_id)
@@ -1230,6 +1416,7 @@ def update_exam(exam_id: str, payload, actor: str, ip: str) -> dict:
 def publish_exam(exam_id: str, actor: str, ip: str) -> dict:
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         exam = _must(exams, exam_id)
         if exam["status"] == "distributed" and exam.get("release"):
@@ -1257,11 +1444,15 @@ def publish_exam(exam_id: str, actor: str, ip: str) -> dict:
 def revoke_exam(exam_id: str, actor: str, ip: str) -> dict:
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         exam = _must(exams, exam_id)
         if exam["status"] != "distributed":
             raise ExamError("Chỉ có thể thu hồi kỳ thi đã phát đề và chưa bắt đầu.", 409)
         release = exam["release"]
+        for key in ("scheduled_start_at", "scheduled_end_at"):
+            if release.get(key):
+                exam[key] = release[key]
         if release.get("applied"):
             _clear_applied_release(release["release_id"])
         _drop_code_snapshot(exam)
@@ -1328,7 +1519,7 @@ def _apply_release(exam: dict, settings: dict, official_started_at: str | None =
     )
     settings.update(
         {
-            "exam_duration_minutes": config["duration_minutes"],
+            "exam_duration_minutes": int(release.get("duration_minutes") or config["duration_minutes"]),
             "submission_policy": config["submission_policy"],
             "max_submissions": config["max_submissions"],
             "overwrite_previous": config["overwrite_previous"],
@@ -1351,10 +1542,11 @@ def _apply_release(exam: dict, settings: dict, official_started_at: str | None =
     release["applied"] = True
 
 
-def start_exam(exam_id: str, actor: str, ip: str) -> dict:
+def start_exam(exam_id: str, actor: str, ip: str, *, now: datetime | None = None) -> dict:
     # The shared lock makes the "no other exam is running" check and the state change atomic.
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         exam = _must(exams, exam_id)
         if exam["status"] != "distributed":
@@ -1363,13 +1555,19 @@ def start_exam(exam_id: str, actor: str, ip: str) -> dict:
         if settings.get("exam_state") == "started" or settings.get("exam_released"):
             raise ExamError("Đang có một kỳ thi diễn ra. Hãy kết thúc kỳ thi đó trước khi bắt đầu kỳ thi khác.", 409)
         release = exam["release"]
-        official_started_at = utc_now()
-        duration_minutes = int(exam["config"]["duration_minutes"])
-        started_dt = datetime.fromisoformat(official_started_at).astimezone(timezone.utc)
-        official_deadline = (started_dt + timedelta(minutes=duration_minutes)).isoformat(timespec="seconds")
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+        scheduled_start = _utc_datetime(release.get("scheduled_start_at") or exam.get("scheduled_start_at"))
+        scheduled_end = _utc_datetime(release.get("scheduled_end_at") or exam.get("scheduled_end_at"))
+        if not scheduled_start or not scheduled_end:
+            raise ExamError("Kỳ thi chưa có Scheduled Start và Scheduled End hợp lệ.", 409)
+        if now < scheduled_start:
+            raise ExamError("Chưa đến Scheduled Start; chưa thể bắt đầu kỳ thi.", 409)
+        if now >= scheduled_end:
+            raise ExamError("Scheduled End đã đến; kỳ thi không thể bắt đầu.", 409)
+        official_started_at = now.isoformat(timespec="seconds")
+        duration_minutes = int(release.get("duration_minutes") or exam["config"]["duration_minutes"])
         release.update({
             "official_started_at": official_started_at,
-            "official_deadline": official_deadline,
             "duration_minutes": duration_minutes,
         })
         release.setdefault("student_started_at", {})
@@ -1400,13 +1598,15 @@ def start_exam(exam_id: str, actor: str, ip: str) -> dict:
 
 
 def release_timing(release_id: str) -> dict | None:
-    """Return the authoritative timing contract for the currently started release."""
+    """Return the schedule and frozen duration for the currently started release."""
     for exam in _load().values():
         release = exam.get("release") or {}
         if release.get("release_id") == release_id and exam.get("status") == "started":
-            if release.get("official_started_at") and release.get("official_deadline"):
-                return {"release_id": release_id, "official_started_at": release["official_started_at"],
-                        "official_deadline": release["official_deadline"]}
+            if release.get("scheduled_end_at") and release.get("duration_minutes"):
+                return {"release_id": release_id, "official_started_at": release.get("official_started_at"),
+                        "scheduled_start_at": release.get("scheduled_start_at"),
+                        "scheduled_end_at": release["scheduled_end_at"],
+                        "duration_minutes": int(release["duration_minutes"])}
             return None
     return None
 
@@ -1433,9 +1633,73 @@ def record_student_start(release_id: str, student_id: str, started_at: str) -> N
         write_json("exams.json", exams)
 
 
+def reconcile_scheduled_ends(now: datetime | None = None) -> list[dict]:
+    """Idempotently end Releases at their scheduled cutoff and run existing Completion."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+    processed_at = current.isoformat(timespec="seconds")
+    ended_releases: list[dict] = []
+    with transaction():
+        exams = _load()
+        settings = read_json("settings.json")
+        assignments = read_json("assignments.json")
+        for exam in exams.values():
+            if exam.get("status") not in {"distributed", "started"}:
+                continue
+            release = exam.get("release") or {}
+            cutoff = _utc_datetime(release.get("scheduled_end_at") or exam.get("scheduled_end_at"))
+            if not cutoff or current < cutoff:
+                continue
+            release_id = release.get("release_id")
+            if not release_id:
+                continue
+            effective_end = cutoff.isoformat(timespec="seconds")
+            release_students = set((release.get("assignments") or {}).keys()) | set((release.get("paper_assignments") or {}).keys())
+            release_students.update(sid for sid, item in assignments.items() if item.get("release_id") == release_id)
+
+            if exam.get("status") == "started" and settings.get("exam_release_id") == release_id and settings.get("exam_released"):
+                end_exam_session(ended_at=effective_end, expected_release_id=release_id)
+                release_student_exam_scores(release_id)
+                settings = read_json("settings.json")
+                assignments = read_json("assignments.json")
+            else:
+                transition_code_exam(release_id, "ended", ended_at=effective_end)
+                if settings.get("exam_release_id") == release_id:
+                    settings.update({"exam_state": "ended", "exam_released": False, "exam_release_id": None, "exam_release_at": None})
+                    write_json("settings.json", settings)
+                for sid, assignment in assignments.items():
+                    if assignment.get("release_id") != release_id:
+                        continue
+                    if assignment.get("started_at") and not assignment.get("finalized_at"):
+                        assignment["status"] = "ended"
+                        assignment["ends_at"] = effective_end
+                    elif not assignment.get("started_at") and assignment.get("status") == "assigned":
+                        assignment["status"] = "ended"
+                write_json("assignments.json", assignments)
+                release_student_exam_scores(release_id)
+
+            release.update({"ended_at": effective_end, "ended_processed_at": processed_at, "end_reason": "scheduled"})
+            exam.update({"status": "ended", "ended_at": effective_end, "ended_processed_at": processed_at})
+            _touch(exam)
+            ended_releases.append({"exam_id": exam["id"], "release_id": release_id, "student_ids": sorted(release_students),
+                                   "ended_at": effective_end, "processed_at": processed_at})
+        if ended_releases:
+            write_json("exams.json", exams)
+
+    if ended_releases:
+        from . import exam_completion
+        exam_completion.finalize_due_attempts()
+        for event in ended_releases:
+            audit("exam.scheduled_end_reconciled", None, None, {
+                "exam_id": event["exam_id"], "release_id": event["release_id"],
+                "ended_at": event["ended_at"], "processed_at": event["processed_at"],
+            })
+    return ended_releases
+
+
 def end_exam(exam_id: str, actor: str, ip: str) -> dict:
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         exam = _must(exams, exam_id)
         if exam["status"] != "started":
@@ -1445,7 +1709,9 @@ def end_exam(exam_id: str, actor: str, ip: str) -> dict:
         except ValueError as exc:
             raise ExamError(str(exc), 409) from exc
         release_student_exam_scores(ended["release_id"])
-        exam.update({"status": "ended", "ended_at": ended["ended_at"]})
+        processed_at = utc_now()
+        exam["release"].update({"ended_at": ended["ended_at"], "ended_processed_at": processed_at, "end_reason": "teacher"})
+        exam.update({"status": "ended", "ended_at": ended["ended_at"], "ended_processed_at": processed_at})
         _touch(exam)
         write_json("exams.json", exams)
     audit("exam.ended_by_admin", actor, ip, {"exam_id": exam_id, "release_id": ended["release_id"]})
@@ -1461,6 +1727,7 @@ def delete_exam(exam_id: str, actor: str, ip: str) -> dict:
     """
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         exam = _must(exams, exam_id)
         if exam["status"] == "started":
@@ -1482,6 +1749,7 @@ def delete_exam(exam_id: str, actor: str, ip: str) -> dict:
 def copy_exam(exam_id: str, actor: str, ip: str) -> dict:
     with transaction():
         reconcile()
+        reconcile_scheduled_ends(datetime.now(timezone.utc))
         exams = _load()
         source = _must(exams, exam_id)
         now = utc_now()

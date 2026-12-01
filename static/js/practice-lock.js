@@ -24,6 +24,14 @@
             : "Vui lòng chờ kiểm tra trạng thái kỳ thi.";
       if (!dialog.open) dialog.showModal();
     };
+    const update = (response) => {
+      const locked = typeof response?.practice_locked === "boolean" ? response.practice_locked : response?.active_exam_attempt;
+      if (typeof locked !== "boolean") throw new Error("Invalid Student status");
+      if (!locked && ["locked", "error", "unauthenticated"].includes(state)) recovered = true;
+      state = locked ? "locked" : "allowed";
+      render();
+      return state === "allowed";
+    };
     const check = () => {
       if (inFlight) return inFlight;
       const requestEpoch = decisionEpoch;
@@ -31,10 +39,7 @@
         try {
           const response = await request("/api/student/status");
           if (requestEpoch !== decisionEpoch) return state === "allowed";
-          const locked = typeof response?.practice_locked === "boolean" ? response.practice_locked : response?.active_exam_attempt;
-          if (typeof locked !== "boolean") throw new Error("Invalid Student status");
-          if (!locked && ["locked", "error", "unauthenticated"].includes(state)) recovered = true;
-          state = locked ? "locked" : "allowed";
+          update(response);
         } catch (error) {
           // A failed request never proves that Practice is available.
           if (state !== "locked") state = error.status === 401 ? "unauthenticated" : "error";
@@ -48,6 +53,7 @@
     render();
     return {
       check,
+      update,
       needsRecovery: () => recovered,
       acknowledgeRecovery() { recovered = false; },
       request: async (url, options) => {

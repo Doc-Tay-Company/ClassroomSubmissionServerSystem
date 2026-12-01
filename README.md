@@ -42,7 +42,7 @@ CSS is a **focused exam-delivery LMS** built for instructors who need tight cont
 | Basic role separation | Teacher controls include per-student time adjustment, Force Submit, notifications and account status |
 | Passive audit trail | **Active telemetry**: detects tab-switching, unfocused windows, and multiple open tabs |
 
-Everything runs as a **single Python process** using only the standard library plus [Jinja2](https://jinja.palletsprojects.com/) for HTML templating. No FastAPI, Pydantic, Uvicorn, Starlette, WebSockets, MySQL, or PostgreSQL required.
+Everything runs as a **single Python process**. HTTP business APIs use Python's standard library; Jinja2 renders templates and the pinned `websockets` package serves invalidation-only realtime connections. HTTP remains authoritative and polling continues when WebSocket is connected or unavailable. No FastAPI, Pydantic, Uvicorn, Starlette, MySQL, or PostgreSQL is used.
 
 > **Why no FastAPI / Pydantic?**
 > Some institutional Windows environments enforce Device Guard / Application Control policies that block native extension DLLs such as `_pydantic_core`. This server was rewritten to avoid those dependencies entirely.
@@ -55,7 +55,7 @@ The project currently targets **LAN / classroom deployment**. The next milestone
 
 ### ✅ Current (v0.x — LAN)
 - Full exam workflow on a local network
-- Admin dashboard with polling-based monitoring and exam controls
+- Admin dashboard with HTTP reconciliation and WebSocket invalidations for monitoring and exam changes
 - TLS support via environment variables
 - Offline-capable (no CDN, no internet required at runtime)
 
@@ -82,10 +82,10 @@ The project currently targets **LAN / classroom deployment**. The next milestone
 |---|---|---|
 | HTTP server | `http.server.ThreadingHTTPServer` (stdlib) | No third-party runtime dependency for the server itself |
 | Form / multipart parsing | `urllib` + `email` (stdlib) | Eliminates `python-multipart` |
-| HTML rendering | Jinja2 (only external runtime dep.) | Reuses existing templates; MarkupSafe ships a pure-Python fallback |
+| HTML / realtime | Jinja2 and `websockets==15.0.1` | Jinja renders templates; synchronous WebSocket listener pushes invalidations only |
 | CSS | Tailwind CSS pre-built → local `app.css` | No CDN calls at runtime |
 | Icons | Font Awesome 4.7.0 (local files) | No external font loading at runtime |
-| Teacher Monitoring refresh | HTTP polling every 5 seconds | Browser requests the current snapshot; no WebSocket transport |
+| Teacher Monitoring refresh | HTTP polling every 5 seconds + WebSocket invalidations | `/api/admin/monitor` and Event History API remain authoritative |
 | Data storage | JSON / JSONL files | Simple, human-readable, easy to back up *(SQLite planned — see Roadmap)* |
 | Passwords | `hashlib.scrypt` + per-user salt | Passwords are never stored in plain text |
 | Sessions | Random token in `HttpOnly` cookie; only SHA-256 hash stored server-side | Leaking the session file does not expose a usable bearer token |
@@ -99,13 +99,13 @@ The project currently targets **LAN / classroom deployment**. The next milestone
 - Login with student ID; date of birth is the initial password (not stored after creation).
 - Cannot see the exam file or its name before clicking **Start**.
 - Optionally enter an exam password before starting (if configured by admin).
-- Countdown is displayed from server state. Teacher Start establishes the Release-wide official deadline; Student Start records the Student's actual start and initializes assignment `ends_at` to that deadline. Changing the local machine clock does not authorize more time.
+- Countdown is displayed from server state. Teacher Start is allowed only in the configured schedule and opens participation; each Student's clock begins at their successful Student Start. `assignment.ends_at` is `min(Student Start + frozen Release duration, Scheduled End)` and is the effective deadline. Changing the local machine clock does not authorize more time.
 - Submit a `.zip` file; the server validates the archive before saving.
-- Receives targeted or broadcast notifications through Student status refresh; delivery is polling-based, not instant push.
+- Receives targeted or broadcast notices through authenticated WebSocket invalidations, then refreshes authoritative Student status over HTTP; periodic polling continues as reconciliation.
 
 ### Admin Monitoring & control
 
-The admin dashboard polls for current student and exam state during an active release. It is not an instantaneous push channel:
+The admin dashboard uses WebSocket invalidations for prompt refresh and keeps HTTP polling for authoritative reconciliation during an active release:
 
 | Control | Description |
 |---|---|
@@ -115,7 +115,7 @@ The admin dashboard polls for current student and exam state during an active re
 | **Code Exam monitoring** | Records supported focus/visibility/fullscreen events and approximate same-origin page signals for active Code Exam attempts; ZIP exams disable behavioral monitoring. |
 | **Per-student time adjustment** | Add or subtract minutes from an individual student's deadline without affecting others |
 | **Force-submit** | Mark a student's exam as submitted when they cannot submit themselves |
-| **Broadcast notifications** | Send a message to all students or specific students; appears on their screen within the next polling cycle |
+| **Broadcast notifications** | Send a message to all students or specific students; student status refresh retrieves the message, with WebSocket invalidation prompting an early refresh |
 | **Account lock / unlock** | Lock a student account mid-exam if needed |
 | **Password reset** | Reset any student's password instantly |
 | **End exam** | Close the current session; students can no longer start or submit |
@@ -173,7 +173,7 @@ ClassroomSubmissionServer/
 ├── submissions/             # Student ZIP submissions (auto-created)
 ├── tests/
 │   └── test_core.py         # Unit tests
-├── requirements.txt         # Jinja2 only
+├── requirements.txt         # Jinja2 + pinned websockets runtime
 ├── setup_windows.bat        # One-click Windows setup
 ├── start_windows.bat        # One-click Windows start
 ├── start_unix.sh            # macOS/Linux start script
@@ -186,8 +186,9 @@ ClassroomSubmissionServer/
 ## 6. Requirements
 
 - **Python 3.10 or later** (3.12 / 3.13 recommended).
-- **Jinja2 ≥ 3.1, < 4** — the only runtime dependency outside the standard library.
-- No database server, Node.js, or internet connection is needed once Jinja2 is installed.
+- **Jinja2 ≥ 3.1, < 4** — template rendering.
+- **websockets==15.0.1** — same-process WebSocket invalidation listener.
+- No database server or Node.js is required. Internet access is not needed at runtime after the Python dependencies are installed.
 - Place the project folder in a location where the running user has **write access** (e.g. `C:\ClassroomSubmissionServer\` on Windows). Avoid `Program Files` or cloud-synced folders during exams.
 - **Automatic code grading (backend API, not yet integrated into the web UI): Windows with Windows Job Objects and JDK 17+ (`java` and `javac` from the same JDK).** On Windows, startup validates the JDK and stops with a clear error if it is missing or unusable. The existing ZIP submission workflow remains separate and can still run on macOS/Linux; code grading is unavailable there.
 
@@ -201,7 +202,7 @@ ClassroomSubmissionServer/
 2. Open the `ClassroomSubmissionServer` folder.
 3. Double-click **`setup_windows.bat`**.
    - Creates a `.venv` virtual environment inside the project.
-   - Installs Jinja2 into the venv (not the system Python).
+   - Installs the pinned project dependencies into the venv (not the system Python).
 4. When setup completes, double-click **`start_windows.bat`** to launch (see §9).
 
 ### Option B — Manual
@@ -213,11 +214,13 @@ py -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+On Windows, `requirements.txt` includes `tzdata` so Python can resolve the IANA `Asia/Ho_Chi_Minh` timezone used by the schedule editor. Schedule validation and deadlines still use server time; the browser timezone does not control exam eligibility.
+
 If `py` is not available, try `python -m venv .venv` on the first line. Always use `.venv\Scripts\python.exe -m pip`, not `pip.exe` directly.
 
 ### Offline install
 
-If the machine has no internet access, obtain `Jinja2` and `MarkupSafe` wheels from IT and install with:
+If the machine has no internet access, obtain wheels for the packages in `requirements.txt` and their dependencies from IT, then install with:
 
 ```bat
 .venv\Scripts\python.exe -m pip install --no-index --find-links <wheel_folder> -r requirements.txt
@@ -266,6 +269,8 @@ Or manually:
 
 The terminal prints both the **local URL** (`http://127.0.0.1:8080`) and one or more **LAN URLs** (e.g. `http://192.168.1.10:8080`). Share the LAN URL with students.
 
+The terminal prints the local and LAN HTTP URLs. The same process also listens for WebSocket invalidations on TCP port `8765` by default. The browser uses that connection only for state-change notices, then refetches authorized HTTP snapshots. If the WebSocket listener cannot start, the server logs a warning; HTTP workflows and polling continue.
+
 ### Changing the port
 
 If port `8080` is already in use:
@@ -281,6 +286,8 @@ $env:CSS_PORT = "8081"
 export CSS_PORT=8081
 ./.venv/bin/python run_server.py
 ```
+
+Configure the realtime listener with `CSS_WS_HOST` (defaults to `CSS_HOST`), `CSS_WS_PORT` (defaults to `8765`), and `CSS_WS_MAX_CONNECTIONS` (defaults to `256`). `CSS_WS_ALLOWED_ORIGINS` is a comma-separated allowlist of exact page origins including the HTTP port, for example `http://192.168.1.10:8080,http://localhost:8080`. If omitted, the server derives exact local host/IP origins. The Content Security Policy permits only those hosts on the configured WebSocket port.
 
 To find the process using port 8080 on Windows (see §9 for the port option):
 ```bat
@@ -326,9 +333,9 @@ Teacher configures a General Exam (ZIP/file distribution or Code Exam/Paper)
        ↓
 Publish creates a Release and its frozen allocation/snapshots
        ↓
-Teacher Start records the Release's official start and shared deadline
+Teacher Start opens participation within the configured schedule
        ↓
-Student Start records that Student's actual start; ends_at begins at the shared deadline
+Each Student Start sets that assignment's own ends_at, capped by Scheduled End
        ↓
 Student works in the assigned ZIP or Code Exam workflow
        ↓
@@ -338,9 +345,12 @@ Teacher monitors the Release, downloads retained ZIP payloads, or views Code Exa
 ```
 
 **Key rules:**
-- Teacher Start sets `official_started_at`, `official_deadline`, and `duration_minutes` in the Release. Student Start does not grant a fresh duration; `assignment.ends_at` is the effective deadline and may differ after an authorized individual time adjustment.
+- The General Exam owns schedule values before distribution; the active Release owns them afterward. Times are entered/displayed in `Asia/Ho_Chi_Minh` and stored in UTC. Teacher Start sets `official_started_at` and uses the Release's frozen duration; it does not set a shared Student deadline.
+- First Student Start sets `assignment.started_at` and `assignment.ends_at = min(started_at + duration_minutes, scheduled_end_at)`. Repeated Start does not reset either timestamp. An explicit valid individual adjustment may change only that Student's effective `ends_at`, capped by Scheduled End. Extending the schedule does not alter existing assignments.
+- Teacher Start requires `scheduled_start_at <= server_now < scheduled_end_at`. Before Start, valid schedule edits retain a minimum one-hour window and cannot reduce an established Scheduled End. While active, Scheduled Start is immutable and Scheduled End can only be extended before its previous cutoff. Ended exams cannot be reopened by schedule edits.
+- Server startup reconciles overdue Releases before accepting HTTP requests; the existing background sweep also checks Scheduled End and finalizes started attempts via Completion. Never-started Students receive no fabricated attempt/submission. `ended_at` records the effective Scheduled End; `ended_processed_at` records when the server processed it.
 - Server time and server-side eligibility checks govern deadlines. Browser countdowns are displays and periodically resynchronize.
-- Student access to an assigned exam requires Student Start. A Student who has not started by the official Release deadline cannot start later.
+- Student access to protected attempt operations requires successful Student Start and an unexpired effective assignment deadline. A Student who has not started by Scheduled End cannot start later.
 - ZIP `once` allows one accepted upload; `configurable` allows up to `max_submissions` per Student + Release while eligible. `overwrite_previous` can delete older payload files while preserving metadata history. Force Submit/Teacher End terminate further ZIP submissions.
 - The Code Exam Completion sweep handles started attempts and grading; it does not fabricate attempts/submissions for Students who never started. ZIP uploads use their own quota and storage path, not the Code grader.
 
@@ -359,7 +369,11 @@ Teacher monitors the Release, downloads retained ZIP payloads, or views Code Exa
 
 ## 12. Network & TLS
 
-- Allow **TCP port 8080** (or your chosen port) through the firewall on the instructor's machine — only on the Private/trusted LAN, not on the internet.
+Open both the HTTP listener port (`CSS_PORT`, default `8080`) and WebSocket listener port (`CSS_WS_PORT`, default `8765`) on the instructor's trusted classroom LAN. The WebSocket listener reuses `CSS_TLS_CERT` and `CSS_TLS_KEY` and serves WSS when HTTPS is enabled. Configure `CSS_WS_ALLOWED_ORIGINS` using the exact HTTPS page origins students use.
+
+Before an exam, verify these LAN cases with test accounts: distribute a Release and confirm only assigned Student pages refresh; Teacher Start/End and an individual deadline adjustment update the affected browser after its HTTP refetch; an accepted ZIP/Code submission refreshes Monitoring; disconnect and reconnect a Student browser and confirm state recovers; block only the WebSocket port and confirm HTTP exam operations and periodic polling continue; open multiple tabs for one Student and confirm each tab receives updates. These are manual acceptance checks; they are not automated test results.
+
+- Allow **TCP port 8080** (or your chosen HTTP port) and **TCP port 8765** (or `CSS_WS_PORT`) through the firewall on the instructor's machine — only on the Private/trusted LAN, not on the internet.
 - By default the server uses **HTTP** (unencrypted). Suitable for a closed, trusted classroom LAN.
 
 ### Enabling HTTPS (optional)

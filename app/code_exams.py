@@ -321,7 +321,7 @@ def discard_code_exam(exam_id: str | None) -> bool:
     return True
 
 
-def transition_code_exam(release_id: str | None, state: str) -> None:
+def transition_code_exam(release_id: str | None, state: str, *, ended_at: str | None = None) -> None:
     if not release_id:
         return
 
@@ -331,7 +331,7 @@ def transition_code_exam(release_id: str | None, state: str) -> None:
                 if state == "started" and exam.get("status") == "distributed":
                     exam.update({"status": "started", "started_at": utc_now(), "updated_at": utc_now()})
                 elif state == "ended" and exam.get("status") in {"distributed", "started"}:
-                    exam.update({"status": "ended", "ended_at": utc_now(), "updated_at": utc_now()})
+                    exam.update({"status": "ended", "ended_at": ended_at or utc_now(), "updated_at": utc_now()})
 
     update_json("code_exams.json", transition)
 

@@ -1,3 +1,5 @@
-# One small, pure-Python runtime dependency for rendering the existing HTML templates.
+# Template rendering and the synchronous WebSocket invalidation listener.
 # No FastAPI, Pydantic, Uvicorn, Starlette, python-multipart, or PyYAML.
 Jinja2>=3.1,<4
+websockets==15.0.1
+tzdata>=2024.1
