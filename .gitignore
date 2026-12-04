@@ -5,6 +5,7 @@ __pycache__/
 .env
 static/css/tailwind.css
 logs/*.jsonl
+logs/setup/
 submissions/*
 !submissions/.gitkeep
 data/*

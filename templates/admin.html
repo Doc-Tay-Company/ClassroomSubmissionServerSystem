@@ -224,7 +224,7 @@
             <section class="panel" id="accounts">
                 <div class="panel-heading">
                     <div><h2><i class="fa fa-users"></i> Tài khoản sinh viên</h2>
-                        <p class="muted">Tạo, tìm kiếm, khóa/mở khóa và đặt lại mật khẩu tài khoản.</p></div>
+                        <p class="muted">Tạo, tìm kiếm, khóa/mở khóa và đặt lại mật khẩu tài khoản. Mật khẩu mặc định là ngày sinh đã bỏ ký tự đặc biệt (06/07/2036 → 06072036).</p></div>
                     <a class="btn btn-secondary" href="/admin/accounts-template.txt"><i class="fa fa-download"></i> Mẫu
                         danh sách</a></div>
                 <form id="import-form" class="stack-form"><label for="pasted-text">Danh sách tài khoản (MSSV | Ngày sinh
@@ -245,13 +245,14 @@
                             <th>Họ tên</th>
                             <th>Trạng thái</th>
                             <th>Hiện diện</th>
+                            <th>Lượt đăng nhập</th>
                             <th>IP</th>
                             <th>Thao tác</th>
                         </tr>
                         </thead>
                         <tbody id="accounts-body">
                         <tr>
-                            <td colspan="6" class="empty-cell">Đang tải…</td>
+                            <td colspan="7" class="empty-cell">Đang tải…</td>
                         </tr>
                         </tbody>
                     </table>

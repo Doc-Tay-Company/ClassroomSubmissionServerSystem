@@ -32,7 +32,7 @@ This guide is reconstructed from the checked-out source and configuration, not f
 | [`app/code_runner.py`](../../app/code_runner.py), [`app/java_runner.py`](../../app/java_runner.py), [`app/windows_job.py`](../../app/windows_job.py) | STDIO and reflection evaluation, process management, and Windows process limits. |
 | [`app/grading.py`](../../app/grading.py) | Result validation and point aggregation; does not execute programs. |
 
-`run_server.py` imports `app.main.main`; `submission_server.py` is a compatibility entry point that delegates to `run_server.py`. On Windows, `start_windows.bat` invokes `app.configure_admin` before starting `run_server.py`; `start_unix.sh` invokes the project virtualenv directly. See section 7 in [the consolidated architecture guide](codebase-architecture.md#7-runtime-and-resource-management).
+`run_server.py` imports `app.main.main`; `submission_server.py` delegates to it and accepts `runserver host:port` (for example `submission_server.py runserver 127.0.0.1:8080`). On Windows, `start_windows.bat` invokes `app.configure_admin` before starting `submission_server.py runserver 127.0.0.1:8080`; `start_unix.sh` invokes the project virtualenv directly. `setup_widget.bat` opens `tools/setup_widget.py`, which checks Python 3.13 / Java 25 through `app/environment.py` and installs them with `tools/elevated_install.py` (winget first, then `installers/`). See section 7 in [the consolidated architecture guide](codebase-architecture.md#7-runtime-and-resource-management).
 
 ## Network architecture (verified)
 

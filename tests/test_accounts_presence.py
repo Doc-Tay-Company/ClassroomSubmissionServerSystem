@@ -24,7 +24,7 @@ class AccountPresenceRouteTests(unittest.TestCase):
 
         with patch("app.main.login_allowed", return_value=(True, 0)), \
              patch("app.main.read_json", side_effect=lambda name: {
-                 "admins.json": {}, "students.json": students, "sessions.json": {},
+                 "admins.json": {}, "students.json": students, "sessions.json": {}, "login_attempts.json": {},
              }[name]), \
              patch("app.main.verify_password", return_value=True), \
              patch("app.main.clear_login_failures"), \
@@ -42,7 +42,7 @@ class AccountPresenceRouteTests(unittest.TestCase):
         handler = self._login_handler(password="wrong")
         with patch("app.main.login_allowed", return_value=(True, 0)), \
              patch("app.main.read_json", side_effect=lambda name: {
-                 "admins.json": {}, "students.json": {"S1": {"active": True}},
+                 "admins.json": {}, "students.json": {"S1": {"active": True}}, "login_attempts.json": {},
              }[name]), \
              patch("app.main.verify_password", return_value=False), \
              patch("app.main.record_login_failure", return_value=0), \
@@ -65,6 +65,7 @@ class AccountPresenceRouteTests(unittest.TestCase):
                 "role": "student", "user_id": "S1", "last_seen": main.utc_now(),
             }},
             "students.json": {"S1": {"full_name": "Student", "active": True}},
+            "login_attempts.json": {},
         }
         with patch("app.main.read_json", side_effect=lambda name: state[name]):
             response = handler.do_GET()

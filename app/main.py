@@ -11,6 +11,7 @@ import os
 import secrets
 import socket
 import ssl
+import sys
 import threading
 import time
 import traceback
@@ -26,7 +27,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from .config import BASE_DIR, DATA_DIR, LOG_DIR, EXAM_DIR, UPLOAD_DIR, STATIC_DIR, TEMPLATE_DIR, HOST, PORT, WS_HOST, WS_PORT, SESSION_COOKIE, MAX_REQUEST_SIZE
+from .config import BASE_DIR, DATA_DIR, LOG_DIR, EXAM_DIR, UPLOAD_DIR, STATIC_DIR, TEMPLATE_DIR, HOST, PORT, WS_HOST, WS_PORT, SESSION_COOKIE, MAX_REQUEST_SIZE, REQUIRED_JAVA_MAJOR, MINIMUM_PYTHON, RECOMMENDED_PYTHON
+from .environment import java_major
 
 # Override OS-provided (e.g. Windows registry) types so scripts/styles pass nosniff checks.
 mimetypes.add_type("text/javascript", ".js")
@@ -36,7 +38,7 @@ from .http import inline_filename_header
 from .realtime import RealtimeService, csp_websocket_sources
 from .presence import latest_student_sessions, session_is_online
 from .storage import initialize, read_json, write_json, audit, utc_now, transaction
-from .security import hash_password, verify_password, new_session, get_session, require_user, client_ip, login_allowed, record_login_failure, clear_login_failures, logout_session, SecurityError
+from .security import hash_password, verify_password, new_session, get_session, require_user, client_ip, login_allowed, login_state_from, record_login_failure, clear_login_failures, logout_session, SecurityError
 from .exams import list_exam_files, distribute_exams, start_exam, start_exam_session, end_exam_session, remaining_seconds, is_active_exam_attempt
 from . import exam_monitoring
 from . import exam_completion
@@ -243,6 +245,7 @@ def monitoring_snapshot() -> dict:
     }
     monitoring_data = read_json("exam_monitoring.json")
     code_submissions = read_json("code_submissions.json")
+    attempts = read_json("login_attempts.json")
     latest = latest_student_sessions(sessions); now = datetime.now(timezone.utc)
     result=[]
     for sid, student in students.items():
@@ -264,6 +267,7 @@ def monitoring_snapshot() -> dict:
         monitoring_identity = {"student_id": sid, "release_id": assignment.get("release_id")} if assignment.get("release_id") else None
         event_summary = exam_monitoring.attempt_summary(sid, assignment.get("release_id"), monitoring_data)
         telemetry=sess.get("telemetry",{}) if sess else {}
+        login=login_state_from(attempts.get(sid.casefold()))
         if is_zip or not active_attempt or telemetry.get("release_id") != assignment.get("release_id"):
             telemetry = {}
         alerts=[]
@@ -295,9 +299,9 @@ def monitoring_snapshot() -> dict:
             if latest_code
             else None
         )
-        result.append({"student_id":sid,"full_name":student.get("full_name",""),"active":student.get("active",True),"logged_in":online,"ip":sess.get("ip") if sess else student.get("last_ip"),"user_agent":sess.get("user_agent","") if sess else "","last_seen":sess.get("last_seen") if sess else student.get("last_seen"),"exam_file":assignment.get("exam_file"),"exam_status":assignment.get("status","not_assigned"),"attempt_state":attempt_state,"started_at":assignment.get("started_at"),"ends_at":assignment.get("ends_at"),"remaining_seconds":monitor_remaining,"active_exam_attempt":active_attempt,"practice_locked":(is_active_exam_attempt(sid, settings, assignment) or zip_practice_locked),"zip_submission_count":zip_state.get("count") if zip_state else None,"zip_submission_limit":zip_state.get("limit") if zip_state else None,"monitoring_attempt":monitoring_identity,"event_counters":event_counters,"latest_event_seq":event_summary["latest_event_seq"],"submission_count":len(records),"latest_submission":records[-1] if records else None,"code_submission_count":len(code_records),"latest_code_submission":code_summary,"telemetry":telemetry,"alerts":alerts})
+        result.append({"student_id":sid,"full_name":student.get("full_name",""),"active":student.get("active",True),"logged_in":online,"ip":sess.get("ip") if sess else student.get("last_ip"),"user_agent":sess.get("user_agent","") if sess else "","last_seen":sess.get("last_seen") if sess else student.get("last_seen"),"exam_file":assignment.get("exam_file"),"exam_status":assignment.get("status","not_assigned"),"attempt_state":attempt_state,"started_at":assignment.get("started_at"),"ends_at":assignment.get("ends_at"),"remaining_seconds":monitor_remaining,"active_exam_attempt":active_attempt,"practice_locked":(is_active_exam_attempt(sid, settings, assignment) or zip_practice_locked),"zip_submission_count":zip_state.get("count") if zip_state else None,"zip_submission_limit":zip_state.get("limit") if zip_state else None,"monitoring_attempt":monitoring_identity,"event_counters":event_counters,"latest_event_seq":event_summary["latest_event_seq"],"submission_count":len(records),"latest_submission":records[-1] if records else None,"code_submission_count":len(code_records),"latest_code_submission":code_summary,"telemetry":telemetry,"login_attempts_remaining":login["remaining_attempts"],"login_locked":login["locked"],"login_locked_until":login["locked_until"],"login_locked_at":login["locked_at"],"alerts":alerts})
     abnormal_count=sum(1 for row in result if row["alerts"])
-    return {"occurred_at":utc_now(),"students":result,"online_count":sum(1 for row in result if row["logged_in"]),"abnormal_count":abnormal_count}
+    return {"occurred_at":utc_now(),"students":result,"online_count":sum(1 for row in result if row["logged_in"]),"abnormal_count":abnormal_count,"login_locked_count":sum(1 for row in result if row["login_locked"])}
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ClassroomSubmissionServer/2.0"
@@ -466,7 +470,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._auth(req,"admin")
                 participants=set(read_json("settings.json").get("exam_participants") or [])
                 sessions=latest_student_sessions(read_json("sessions.json")); now=datetime.now(timezone.utc)
-                return self._json({"students":[{"student_id":sid,"full_name":s.get("full_name"),"active":s.get("active",True),"logged_in":session_is_online(sessions.get(sid),now),"last_ip":s.get("last_ip"),"last_seen":s.get("last_seen"),"exam_participant":sid in participants} for sid,s in read_json("students.json").items()]})
+                attempts=read_json("login_attempts.json")
+                return self._json({"students":[{"student_id":sid,"full_name":s.get("full_name"),"active":s.get("active",True),"logged_in":session_is_online(sessions.get(sid),now),"last_ip":s.get("last_ip"),"last_seen":s.get("last_seen"),"exam_participant":sid in participants,"login":login_state_from(attempts.get(sid.casefold()))} for sid,s in read_json("students.json").items()]})
             if path=="/api/admin/submissions":
                 self._auth(req,"admin"); students=read_json("students.json"); records=read_json("submissions.json"); result=[]
                 assignments=read_json("assignments.json"); exams=read_json("exams.json")
@@ -644,9 +649,15 @@ class Handler(BaseHTTPRequestHandler):
                 admins,students=read_json("admins.json"),read_json("students.json")
                 role="admin" if username in admins else "student" if username in students else None
                 record=admins.get(username) if role=="admin" else students.get(username) if role=="student" else None
-                if not record or not record.get("active",True) or not verify_password(password,record.get("password_hash")):
+                allowed=False
+                if record and record.get("active",True):
+                    allowed=verify_password(password,record.get("password_hash"))
+                if not allowed:
                     seconds=record_login_failure(key); audit("auth.login_failed",username,ip,{"lockout_seconds":seconds}); msg="Thông tin đăng nhập không đúng."
                     if seconds: msg += " Đã khóa tạm trong 15 phút sau 3 lần sai."
+                    elif role=="student":
+                        remaining=login_state_from(read_json("login_attempts.json").get(key))["remaining_attempts"]
+                        msg += f" Bạn còn {remaining} lần thử."
                     return self._html(self._render("login.html",error=msg),401)
                 clear_login_failures(key)
                 if role=="student":
@@ -847,7 +858,7 @@ class Handler(BaseHTTPRequestHandler):
                 for row in rows:
                     sid=row["student_id"]
                     if sid in students: duplicates.append(sid); continue
-                    students[sid]={"student_id":sid,"full_name":row["full_name"],"password_hash":hash_password(row["dob"]),"active":True,"created_at":utc_now(),"last_ip":None,"last_seen":None,"must_change_password":False}; created.append(sid)
+                    students[sid]={"student_id":sid,"full_name":row["full_name"],"password_hash":hash_password(row["password"]),"password_kind":"dob","active":True,"created_at":utc_now(),"last_ip":None,"last_seen":None,"must_change_password":False}; created.append(sid)
                 write_json("students.json",students); audit("admin.accounts_imported",sess["user_id"],client_ip(req),{"created":len(created),"duplicates":duplicates,"parse_errors":errors})
                 return self._json({"created_count":len(created),"created":created,"duplicates":duplicates,"errors":errors,"valid_rows":len(rows)})
             if path=="/api/admin/exam-participants":
@@ -863,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
                 created = []
                 for sid in ids:
                     if sid not in students:
-                        students[sid] = {"student_id": sid, "full_name": "Chưa cập nhật", "password_hash": hash_password(sid), "active": True, "created_at": utc_now(), "last_ip": None, "last_seen": None, "must_change_password": True}
+                        students[sid] = {"student_id": sid, "full_name": "Chưa cập nhật", "password_hash": hash_password(sid), "password_kind": "student_id", "active": True, "created_at": utc_now(), "last_ip": None, "last_seen": None, "must_change_password": True}
                         created.append(sid)
                 settings = read_json("settings.json")
                 if settings.get("exam_state") == "started" or settings.get("exam_released"):
@@ -878,7 +889,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not password.strip() or len(password)>200: raise ClientError(400,"Mật khẩu mới không hợp lệ.")
                 students=read_json("students.json")
                 if sid not in students: raise ClientError(404,"Không tìm thấy MSSV.")
-                students[sid]["password_hash"]=hash_password(password); write_json("students.json",students)
+                students[sid]["password_hash"]=hash_password(password); students[sid]["password_kind"]="custom"; write_json("students.json",students)
                 sessions={k:v for k,v in read_json("sessions.json").items() if not (v.get("role")=="student" and v.get("user_id")==sid)}; write_json("sessions.json",sessions)
                 audit("admin.password_reset",sess["user_id"],client_ip(req),{"student_id":sid}); return self._json({"ok":True})
             if path.startswith("/api/admin/accounts/") and path.endswith("/unlock-login"):
@@ -1189,7 +1200,8 @@ def main():
         try:
             jdk = verify_jdk_configuration()
         except (JDKConfigurationError, JDKNotFoundError) as exc:
-            raise SystemExit(f"ERROR: Java grading requires a working JDK 17 or newer: {exc}") from exc
+            print(f"WARNING   : Chấm mã nguồn cần JDK 17+ đang hoạt động: {exc}")
+            print("INFO      : Code grading needs JDK 17+; the setup widget recommends Java 25 and Python 3.13.")
     cert,key=os.getenv("CSS_TLS_CERT"),os.getenv("CSS_TLS_KEY")
     scheme="https" if cert and key else "http"
     print("="*66); print("CLASSROOM SUBMISSION SERVER (Python standard-library HTTP server)"); print("="*66)
@@ -1197,8 +1209,15 @@ def main():
     for ip in sorted(Handler._lan_addresses()): print(f"LAN URL   : {scheme}://{ip}:{PORT}")
     print(f"WebSocket : {('wss' if scheme == 'https' else 'ws')}://<same-host>:{WS_PORT} (invalidation only)")
     if not (cert and key): print("WARNING   : HTTP mode; LAN traffic is not encrypted. Use trusted TLS certs for HTTPS.")
+    python_version = ".".join(str(part) for part in sys.version_info[:3])
+    if sys.version_info < MINIMUM_PYTHON:
+        print(f"WARNING   : Python {python_version} is below the supported minimum 3.10.")
+    elif sys.version_info < RECOMMENDED_PYTHON:
+        print(f"INFO      : Python {python_version} is supported; Python 3.13 is recommended.")
     if jdk:
         print(f"Java JDK  : {jdk.java_version} ({jdk.home})")
+        if java_major(jdk.java_version) < REQUIRED_JAVA_MAJOR:
+            print(f"INFO      : Java {REQUIRED_JAVA_MAJOR} is recommended; JDK 17+ remains sufficient for grading.")
     else:
         print("WARNING   : Code grading is unavailable outside Windows; ZIP submission remains enabled.")
     print(f"Exam dir  : {EXAM_DIR}"); print(f"Upload dir: {UPLOAD_DIR}"); print("Ctrl+C to stop. Keep this terminal open during the exam."); print("="*66)

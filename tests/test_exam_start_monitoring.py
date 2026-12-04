@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+from datetime import datetime, timedelta, timezone
+
 from app import exam_monitoring, exams, main, storage
 from app.security import hash_password
 from tests import test_exam_monitoring as monitoring_tests
@@ -12,12 +14,27 @@ class StartMonitoringTests(unittest.TestCase):
     _handler = monitoring_tests.ExamMonitoringTests._handler
 
     def prepare(self, password=False):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        scheduled_start = now - timedelta(minutes=5)
+        scheduled_end = now + timedelta(hours=2)
         self.settings.update(exam_duration_minutes=30, exam_password_enabled=password,
                              exam_password_hash=hash_password('secret') if password else None)
         storage.write_json('settings.json', self.settings)
         storage.write_json('assignments.json', {self.student: {
-            'release_id': self.release, 'exam_file': 'exam.pdf', 'status': 'assigned',
+            'release_id': self.release, 'exam_file': None, 'code_exam_id': 'code-exam-1', 'status': 'assigned',
             'started_at': None, 'ends_at': None,
+        }})
+        storage.write_json('exams.json', {'exam-1': {
+            'id': 'exam-1', 'status': 'started',
+            'release': {
+                'release_id': self.release,
+                'scheduled_start_at': scheduled_start.isoformat(),
+                'scheduled_end_at': scheduled_end.isoformat(),
+                'duration_minutes': 30,
+                'assignments': {self.student: 'paper.pdf'},
+                'paper_assignments': {},
+                'student_started_at': {},
+            },
         }})
 
     def start(self, confirmed=None, password=''):

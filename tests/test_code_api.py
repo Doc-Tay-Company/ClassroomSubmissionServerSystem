@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import unittest
 import io
+from contextlib import redirect_stdout
 import zipfile
 from unittest.mock import Mock, patch
 import urllib.parse
@@ -128,10 +129,12 @@ class CodeApiTests(unittest.TestCase):
                 "exam_participants": [],
             },
             "assignments.json": {},
+            "exams.json": {},
             "submissions.json": {},
             "questions.json": {},
             "code_exams.json": {},
             "code_submissions.json": {},
+            "code_attempts.json": {"attempts": {}},
             "code_runs.json": [],
             "sessions.json": {},
             "login_attempts.json": {},
@@ -526,6 +529,8 @@ class CodeApiTests(unittest.TestCase):
     def test_exam_records_reject_mixed_types_and_require_one_type_to_publish(self):
         mixed = {
             "title": "Mixed exam",
+            "scheduled_start_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="minutes"),
+            "scheduled_end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="minutes"),
             "items": [
                 {"type": "code", "question_ids": ["echo-question"]},
                 {
@@ -545,7 +550,10 @@ class CodeApiTests(unittest.TestCase):
             "POST",
             "/api/admin/exam-records",
             cookie=self.admin_cookie,
-            payload={"title": "Empty draft", "items": []},
+            payload={"title": "Empty draft",
+                     "scheduled_start_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="minutes"),
+                     "scheduled_end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(timespec="minutes"),
+                     "items": []},
         )
         self.assertEqual(status, 201, created)
         status, result = self.request(
@@ -1083,8 +1091,8 @@ class CodeApiTests(unittest.TestCase):
         self.assertNotIn('secret-input', html)
         status, home = self.request('GET', '/?view=home', cookie=self.student_cookie, parse_json=False)
         self.assertEqual(status, 200)
-        self.assertIn('Ch煤c m峄玭g! B岷 膽茫 ho脿n th脿nh b脿i thi.', home.decode('utf-8'))
-        self.assertIn('Xem k岷縯 qu岷?chi ti岷縯', home.decode('utf-8'))
+        self.assertIn('Chúc mừng! Bạn đã hoàn thành bài thi.', home.decode('utf-8'))
+        self.assertIn('Xem kết quả chi tiết', home.decode('utf-8'))
         other = new_session('student-2', 'student', '127.0.0.1', 'test')
         storage.update_json('students.json', lambda students: students.update({'student-2': {'active': True}}))
         self.assertEqual(self.request('GET', path, cookie=other, parse_json=False)[0], 404)
@@ -1092,7 +1100,7 @@ class CodeApiTests(unittest.TestCase):
         storage.update_json('code_exams.json', lambda exams: exams[exam_id].update(show_final_score_immediately=False))
         self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 403)
         status, home = self.request('GET', '/?view=home', cookie=self.student_cookie, parse_json=False)
-        self.assertNotIn('Xem k岷縯 qu岷?chi ti岷縯', home.decode('utf-8'))
+        self.assertNotIn('Xem kết quả chi tiết', home.decode('utf-8'))
         storage.update_json('code_exams.json', lambda exams: exams[exam_id].pop('show_final_score_immediately'))
         self.assertEqual(self.request('GET', path, cookie=self.student_cookie, parse_json=False)[0], 403)
         status, snapshot = self.request('GET', '/api/student/code-exam', cookie=self.student_cookie)
@@ -1136,12 +1144,12 @@ class CodeApiTests(unittest.TestCase):
         self.create_started_code_exam()
         status, page = self.request("GET", "/", cookie=self.student_cookie, parse_json=False)
         self.assertEqual(status, 200)
-        self.assertIn("N峄檖 c岷?b脿i", page.decode("utf-8"))
+        self.assertIn("Nộp cả bài", page.decode("utf-8"))
 
         status, home = self.request("GET", "/?view=home", cookie=self.student_cookie, parse_json=False)
         self.assertEqual(status, 200)
-        self.assertIn("M脿n h矛nh ch铆nh", home.decode("utf-8"))
-        self.assertIn("Quay l岷 b脿i thi", home.decode("utf-8"))
+        self.assertIn("Màn hình chính", home.decode("utf-8"))
+        self.assertIn("Tiếp tục làm bài", home.decode("utf-8"))
 
     def test_home_view_offers_the_next_exam_before_the_student_starts(self):
         self.create_published_question("echo-question")
@@ -1154,8 +1162,8 @@ class CodeApiTests(unittest.TestCase):
         page = home.decode("utf-8")
         self.assertIn('data-home-view="true"', page)
         self.assertIn("Next code exam", page)
-        self.assertIn("V脿o l脿m b脿i", page)
-        self.assertNotIn("Hi峄噉 t岷 b岷 ch瓢a c贸 b脿i thi 膽ang l脿m.", page)
+        self.assertIn("Vào làm bài", page)
+        self.assertNotIn("Hiện tại bạn chưa có bài thi đang làm.", page)
 
         assignment = storage.read_json("assignments.json")["student-1"]
         self.assertIn(f'data-assignment-release="{assignment["release_id"]}"', page)
@@ -1195,8 +1203,8 @@ class CodeApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         page = next_home.decode("utf-8")
         self.assertIn("Second code exam", page)
-        self.assertIn("V脿o l脿m b脿i", page)
-        self.assertNotIn("Hi峄噉 t岷 b岷 ch瓢a c贸 b脿i thi 膽ang l脿m.", page)
+        self.assertIn("Vào làm bài", page)
+        self.assertNotIn("Hiện tại bạn chưa có bài thi đang làm.", page)
 
     def _file_exam_assignment(self, **overrides):
         storage.write_json("submissions.json", {})
@@ -1291,6 +1299,12 @@ class CodeApiTests(unittest.TestCase):
 
     def test_adjust_time_remains_available_after_first_configurable_zip_submission(self):
         self._file_exam_assignment()
+        scheduled_end = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")
+        storage.write_json("exams.json", {
+            "file-exam": {"id": "file-exam", "status": "started",
+                          "release": {"release_id": "file-release", "scheduled_end_at": scheduled_end,
+                                      "duration_minutes": 90}}
+        })
         with tempfile.TemporaryDirectory(prefix="css-zip-adjust-") as upload_root, patch("app.submissions.UPLOAD_DIR", Path(upload_root)):
             status, uploaded = self._upload_zip(b"first")
             self.assertEqual(status, 200, uploaded)
@@ -1419,6 +1433,12 @@ class CodeApiTests(unittest.TestCase):
 
     def test_adjust_time_requires_a_current_unexpired_active_attempt(self):
         assignment = self._file_exam_assignment()
+        scheduled_end = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")
+        storage.write_json("exams.json", {
+            "file-exam": {"id": "file-exam", "status": "started",
+                          "release": {"release_id": "file-release", "scheduled_end_at": scheduled_end,
+                                      "duration_minutes": 90}}
+        })
         original_end = assignment["ends_at"]
         body = urllib.parse.urlencode({"minutes": "5"}).encode()
         status, response = self.request("POST", "/api/admin/students/student-1/adjust-time", cookie=self.admin_cookie,
@@ -1857,12 +1877,19 @@ class CodeApiTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "code-grading startup preflight is Windows-only")
     def test_server_startup_reports_missing_jdk_clearly(self):
+        server = Mock()
+        output = io.StringIO()
         with patch(
             "app.main.verify_jdk_configuration",
             side_effect=JDKConfigurationError("javac was not found"),
-        ):
-            with self.assertRaisesRegex(SystemExit, "JDK 17 or newer"):
-                main.main()
+        ), patch("app.main.ThreadingHTTPServer", return_value=server), \
+                patch("app.main.RealtimeService") as realtime_service, \
+                patch.object(main.Handler, "_lan_addresses", return_value=set()), \
+                redirect_stdout(output):
+            main.main()
+        self.assertIn("Code grading needs JDK 17+", output.getvalue())
+        server.serve_forever.assert_called_once()
+        realtime_service.return_value.start.assert_called_once()
 
     def test_force_submit_closes_code_exam_submission_path(self):
         self.create_started_code_exam()
@@ -2045,7 +2072,7 @@ class CodeApiTests(unittest.TestCase):
         })
         with tempfile.TemporaryDirectory(prefix="css-zip-readable-") as upload_root:
             upload_dir = Path(upload_root)
-            with patch("app.submissions.UPLOAD_DIR", upload_dir):
+            with patch("app.submissions.UPLOAD_DIR", upload_dir), patch("app.main.UPLOAD_DIR", upload_dir):
                 status, result = self._upload_zip(b"filename test")
                 self.assertEqual(status, 200, result)
                 record = result["submission"]
@@ -2054,14 +2081,16 @@ class CodeApiTests(unittest.TestCase):
                 self.assertLessEqual(len(filename), 180)
                 self.assertRegex(filename, r"^student-1_Nguyen_Van_A_Java_Cuoi_ky_L01_[0-9a-f]{6}\.zip$")
                 self.assertFalse(any(char in filename for char in '<>:"/\\|?*'))
-                self.assertEqual((upload_dir / filename).read_bytes(), self._valid_zip(b"filename test"))
+                saved_payload = (upload_dir / filename).read_bytes()
+                with zipfile.ZipFile(io.BytesIO(saved_payload)) as archive:
+                    self.assertEqual(archive.read("answer.txt"), b"filename test")
 
                 status, downloaded = self.request(
                     "GET", f"/admin/submissions/student-1/{urllib.parse.quote(filename, safe='')}",
                     cookie=self.admin_cookie, parse_json=False,
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(downloaded, self._valid_zip(b"filename test"))
+                self.assertEqual(downloaded, saved_payload)
 
                 status, listing = self.request("GET", "/api/admin/submissions", cookie=self.admin_cookie)
                 self.assertEqual(status, 200, listing)

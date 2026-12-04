@@ -1769,6 +1769,8 @@ def copy_exam(exam_id: str, actor: str, ip: str) -> dict:
             "updated_at": now,
             "config": copy.deepcopy(source["config"]),
             "items": items,
+            "scheduled_start_at": source.get("scheduled_start_at") or (source.get("release") or {}).get("scheduled_start_at"),
+            "scheduled_end_at": source.get("scheduled_end_at") or (source.get("release") or {}).get("scheduled_end_at"),
             "release": None,
         }
         exams[clone["id"]] = clone

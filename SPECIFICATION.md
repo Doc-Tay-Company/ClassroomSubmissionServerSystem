@@ -32,7 +32,7 @@
 
 ### Sinh viên
 
-- Đăng nhập bằng MSSV và mật khẩu ban đầu là chuỗi ngày sinh đã nhập khi tạo tài khoản.
+- Đăng nhập bằng MSSV và mật khẩu ban đầu là ngày sinh đã bỏ ký tự đặc biệt khi tạo tài khoản (`06/07/2036` → `06072036`). Server chỉ chuẩn hóa lúc tạo tài khoản; form đăng nhập so khớp đúng nguyên văn nên `06/07/2036` hay `0/6/0/7/2/0/3/6` đều bị từ chối.
 - Chỉ thấy thông báo được phân phối đề; không thấy tên/nội dung đề qua giao diện trước khi bắt đầu.
 - Nếu Admin bật mật khẩu đề, nhập mật khẩu trước khi bắt đầu.
 - Bắt đầu thi một lần; server ghi `started_at` và `ends_at` theo UTC.

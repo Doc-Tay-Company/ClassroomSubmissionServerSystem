@@ -89,7 +89,8 @@ const zipItem = () => ({
   item_id: 'zip-item', type: 'zip', distribution_mode: 'selected', distribution_config: { exam_files: ['exam.zip'] },
 });
 const examRecord = (items, extra = {}) => ({
-  id: 'exam-1', title: 'Existing Exam', tag: '', status: 'draft', config: config(), ...extra, items,
+  id: 'exam-1', title: 'Existing Exam', tag: '', status: 'draft', config: config(),
+  scheduled_start_at: '2026-12-05T00:00:00Z', scheduled_end_at: '2026-12-05T06:00:00Z', ...extra, items,
 });
 
 async function openEditor(existing = null, options = {}) {
@@ -126,10 +127,10 @@ async function openEditor(existing = null, options = {}) {
     }
     return { exam: created };
   };
-  const document = { getElementById: (id) => id === 'exam-root' ? root : null, body: new Element('body') };
+  const document = { getElementById: (id) => id === 'exam-root' ? root : null, body: new Element('body'), hidden: false, addEventListener() {} };
   const window = {
     cssUi: { h, errorBox: (error) => h('div', {}, error.message), errorText: (error) => error.message, setNotice() {} },
-    cssRequest: request, cssToast: (message) => toasts.push(message), addEventListener() {},
+    cssRequest: request, cssToast: (message) => toasts.push(message), addEventListener() {}, setInterval: () => 1, clearInterval() {},
   };
   const location = { search: existing ? `?section=exam&id=${existing.id}${options.editMode ? '&mode=edit' : ''}` : '?section=exam', href: '' };
   const context = {
@@ -167,11 +168,11 @@ async function testExamListFilters() {
     { id: 'exam-midterm', title: 'Midterm Gamma', tag: 'midterm', status: 'draft', config: config(), items: [] },
     { id: 'exam-final', title: 'Final Beta', tag: 'final', status: 'ended', config: config(), items: [] },
   ];
-  const document = { getElementById: (id) => id === 'exams-root' ? root : null };
+  const document = { getElementById: (id) => id === 'exams-root' ? root : null, hidden: false, addEventListener() {} };
   const window = {
     cssUi: { h, errorBox: (error) => h('div', {}, error.message), errorText: (error) => error.message, setNotice() {} },
     cssRequest: async (url) => { assert.strictEqual(url, '/api/admin/exam-records'); return { exams: records }; },
-    addEventListener() {},
+    addEventListener() {}, setInterval: () => 1, clearInterval() {},
   };
   const context = { window, document, URLSearchParams, history: { replaceState() {} }, location: { search: '?section=exams', href: '' },
     setTimeout, clearTimeout, console, Set, Map, Date, Number, String, Boolean, Math, Promise };
@@ -202,7 +203,11 @@ async function main() {
   assert(!empty.panelText().includes('Khi nộp lại') && !empty.panelText().includes('Loại file được chấp nhận'),
     'file submission settings stay hidden until ZIP is selected');
   const publishButton = empty.root.querySelectorAll('button').find((item) => item.textContent.includes('Phát đề'));
-  assert(publishButton, 'missing Publish button'); await publishButton.dispatch('click');
+  assert(publishButton, 'missing Publish button');
+  const scheduleInputs = empty.root.findAll((node) => node.tagName === 'INPUT' && node.attrs.type === 'datetime-local');
+  scheduleInputs[0].value = '2026-12-05T08:00'; await scheduleInputs[0].dispatch('input');
+  scheduleInputs[1].value = '2026-12-05T10:00'; await scheduleInputs[1].dispatch('input');
+  await publishButton.dispatch('click');
   assert(empty.toasts.some((message) => message.includes('chọn Bài code hoặc Bài nộp file')), 'missing clear validation for empty type');
   await empty.select('code');
   assert(!empty.root.findAll((node) => node.tagName === 'SELECT' && node.children.some((child) => child.attrs?.value === 'once')).length, 'ZIP submission policy is not rendered for Code Exams');
@@ -345,7 +350,10 @@ async function main() {
   const revokedReferenceExam = examRecord([{
     ...independentCode,
     distribution: { mode: 'common', paper_versions: [{ paper_id: 'paper-a' }] },
-  }], { status: 'distributed' });
+  }], { status: 'distributed',
+    scheduled_start_at: '2026-12-05T00:00:00Z', scheduled_end_at: '2026-12-05T06:00:00Z',
+    release: { release_id: 'revoked-release', scheduled_start_at: '2026-12-05T00:00:00Z',
+      scheduled_end_at: '2026-12-05T06:00:00Z', duration_minutes: 60 } });
   const revokedReferenceEditor = await openEditor(revokedReferenceExam, {
     papers: papers.filter((paper) => paper.id !== 'paper-a'), editMode: true,
   });
