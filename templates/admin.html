@@ -119,6 +119,10 @@
                             <i class="fa fa-arrow-left"></i> Quay lại kỳ thi
                         </a>
 
+                        <button class="btn btn-secondary" id="bulk-time-adjust-open" type="button">
+                            Điều chỉnh thời gian toàn lớp
+                        </button>
+
                         <button class="btn btn-secondary" id="refresh-monitor">
                             <i class="fa fa-refresh"></i> Làm mới
                         </button>
@@ -159,6 +163,35 @@
                         </header>
                         <div id="monitor-history-content" class="monitor-history-dialog-content"></div>
                         <footer class="monitor-history-dialog-actions"><button class="btn btn-secondary" type="button" data-monitor-history-close>Đóng</button></footer>
+                    </div>
+                </dialog>
+                <div class="bulk-time-adjust-feedback" id="bulk-time-adjust-feedback" role="status" aria-live="polite" aria-atomic="true"></div>
+                <dialog class="monitor-history-dialog bulk-time-adjust-dialog" id="bulk-time-adjust-modal" aria-labelledby="bulk-time-adjust-title" aria-describedby="bulk-time-adjust-subtitle">
+                    <div class="monitor-history-dialog-panel">
+                        <header class="bulk-time-adjust-heading">
+                            <div>
+                                <h2 id="bulk-time-adjust-title">Điều chỉnh thời gian toàn lớp</h2>
+                                <p id="bulk-time-adjust-subtitle">Áp dụng cho các sinh viên đang làm bài</p>
+                            </div>
+                            <button class="btn btn-ghost monitor-history-close-icon" type="button" aria-label="Đóng" data-bulk-time-adjust-close>×</button>
+                        </header>
+                        <form class="bulk-time-adjust-form" id="bulk-time-adjust-form">
+                            <fieldset class="bulk-time-adjust-direction">
+                                <legend>Thao tác</legend>
+                                <label><input type="radio" name="direction" value="increase" checked><span>Tăng thời gian</span></label>
+                                <label><input type="radio" name="direction" value="decrease"><span>Giảm thời gian</span></label>
+                            </fieldset>
+                            <label class="bulk-time-adjust-minutes" for="bulk-time-adjust-minutes">
+                                <span>Số phút điều chỉnh</span>
+                                <input id="bulk-time-adjust-minutes" name="minutes" type="number" min="1" max="1440" step="1" value="5" inputmode="numeric" required>
+                            </label>
+                            <p class="bulk-time-adjust-note"><i class="fa fa-info-circle" aria-hidden="true"></i><span>Chỉ áp dụng cho sinh viên còn thời gian làm bài. Thời hạn tối đa là giờ kết thúc kỳ thi.</span></p>
+                            <p id="bulk-time-adjust-error" class="bulk-time-adjust-error" role="alert" aria-live="assertive" hidden></p>
+                            <footer class="bulk-time-adjust-actions">
+                                <button class="btn btn-secondary" type="button" data-bulk-time-adjust-close>Hủy</button>
+                                <button class="btn btn-primary" id="bulk-time-adjust-submit" type="submit">Tăng 5 phút</button>
+                            </footer>
+                        </form>
                     </div>
                 </dialog>
             </section>

@@ -44,7 +44,7 @@ from . import exam_monitoring
 from . import exam_completion
 from . import general_exams
 from .general_exams import ExamError
-from .submissions import accept_submission, zip_submission_eligibility
+from .submissions import accept_submission, zip_submission_eligibility, resolve_submission_path, SubmissionStorageError
 from .questions import (
     QuestionError,
     archive_question,
@@ -616,9 +616,11 @@ class Handler(BaseHTTPRequestHandler):
                 sess=self._auth(req,"admin"); parts=[urllib.parse.unquote(x) for x in path.split("/")[3:]]
                 if len(parts)!=2: raise ClientError(404,"Không tìm thấy file bài nộp.")
                 sid,filename=parts; records=read_json("submissions.json")
-                if not any(x.get("filename")==filename and x.get("payload_retained",True) for x in records.get(sid,[])): raise ClientError(404,"Không tìm thấy file bài nộp còn được lưu.")
-                target=(UPLOAD_DIR/filename).resolve()
-                if target.parent!=UPLOAD_DIR.resolve() or not target.is_file(): raise ClientError(404,"File bài nộp không tồn tại.")
+                submission=next((x for x in records.get(sid,[]) if x.get("filename")==filename and x.get("payload_retained",True)),None)
+                if not submission: raise ClientError(404,"Submission payload not found.")
+                try: target=resolve_submission_path(submission)
+                except ValueError: raise ClientError(404,"Submission payload not found.")
+                if not target.is_file(): raise ClientError(404,"Submission payload not found.")
                 audit("admin.submission_downloaded",sess["user_id"],client_ip(req),{"student_id":sid,"filename":filename})
                 return self._send(200,target.read_bytes(),mimetypes.guess_type(target.name)[0] or "application/octet-stream",{"Content-Disposition":f'attachment; filename="{target.name}"'})
             return self._send(404,"Không tìm thấy trang.")
@@ -980,8 +982,71 @@ class Handler(BaseHTTPRequestHandler):
                         raise ClientError(409,"The Student attempt is already terminated.")
                     item.update({"status":"submitted","forced_submit":True,"forced_submit_at":utc_now()}); assignments[sid]=item; write_json("assignments.json",assignments)
                 audit("admin.forced_submission",sess["user_id"],client_ip(req),{"student_id":sid}); _notify_student(sid,"student_completion_changed"); _notify_monitoring(); return self._json({"ok":True})
+            if path=="/api/admin/monitor/adjust-time":
+                sess=self._auth(req,"admin")
+                try: minutes=int(f.get("minutes",""))
+                except (TypeError,ValueError): raise ClientError(400,"Số phút điều chỉnh phải là số nguyên.")
+                if minutes < -1440 or minutes > 1440: raise ClientError(400,"Số phút điều chỉnh phải trong khoảng -1440 đến 1440.")
+                changed_students=[]; unchanged=[]; skipped=[]
+                with transaction():
+                    now=datetime.now(timezone.utc)
+                    settings=read_json("settings.json")
+                    release_id=settings.get("exam_release_id")
+                    if settings.get("exam_state")!="started" or not settings.get("exam_released") or not release_id:
+                        raise ClientError(409,"Không có Release đang diễn ra để điều chỉnh.")
+                    timing=general_exams.release_timing(release_id)
+                    if not timing or not timing.get("scheduled_end_at"):
+                        raise ClientError(409,"Release hiện tại không có Scheduled End hợp lệ.")
+                    assignments=read_json("assignments.json")
+                    submissions=read_json("submissions.json")
+                    for sid,item in assignments.items():
+                        if not isinstance(item,dict) or item.get("release_id")!=release_id:
+                            continue
+                        reason=None
+                        if not item.get("started_at"):
+                            reason="not_started"
+                        elif item.get("forced_submit") or item.get("finalized_at"):
+                            reason="finalized"
+                        elif item.get("exam_file"):
+                            zip_state=zip_submission_eligibility(sid,item,settings,submissions,now)
+                            if not zip_state.get("eligible"):
+                                reason={"deadline":"expired","quota_exhausted":"zip_quota_exhausted","not_started":"not_started"}.get(zip_state.get("reason"),"ineligible")
+                        elif not is_active_exam_attempt(sid,settings,item,now):
+                            try:
+                                deadline=datetime.fromisoformat(item.get("ends_at",""))
+                                if deadline.tzinfo is None: deadline=deadline.replace(tzinfo=timezone.utc)
+                                reason="expired" if now>=deadline.astimezone(timezone.utc) else "ineligible"
+                            except (TypeError,ValueError):
+                                reason="no_valid_deadline"
+                        if reason:
+                            skipped.append({"student_id":sid,"reason":reason})
+                            continue
+                        try:
+                            adjustment=general_exams.adjusted_effective_deadline(item["ends_at"],minutes,timing["scheduled_end_at"])
+                            candidate=datetime.fromisoformat(adjustment["ends_at"])
+                            if candidate.tzinfo is None: candidate=candidate.replace(tzinfo=timezone.utc)
+                        except (KeyError,TypeError,ValueError,ExamError):
+                            skipped.append({"student_id":sid,"reason":"no_valid_deadline"})
+                            continue
+                        if minutes<0 and candidate.astimezone(timezone.utc)<=now:
+                            skipped.append({"student_id":sid,"reason":"adjustment_would_expire_attempt"})
+                            continue
+                        if not adjustment["changed"]:
+                            unchanged.append({"student_id":sid,"reason":"deadline_unchanged_or_at_scheduled_end"})
+                            continue
+                        item["ends_at"]=adjustment["ends_at"]
+                        assignments[sid]=item
+                        changed_students.append({"student_id":sid,"applied_minutes":adjustment["applied_minutes"],"ends_at":item["ends_at"]})
+                    if changed_students:
+                        write_json("assignments.json",assignments)
+                audit("admin.exam_time_bulk_adjusted",sess["user_id"],client_ip(req),{"release_id":release_id,"requested_minutes":minutes,"applied_count":len(changed_students),"unchanged_count":len(unchanged),"skipped_count":len(skipped)})
+                for result in changed_students: _notify_student(result["student_id"],"student_deadline_changed")
+                if changed_students: _notify_monitoring()
+                return self._json({"ok":True,"release_id":release_id,"requested_minutes":minutes,"applied_count":len(changed_students),"unchanged_count":len(unchanged),"skipped_count":len(skipped),"applied":changed_students,"unchanged":unchanged,"skipped":skipped})
             if path.startswith("/api/admin/students/") and path.endswith("/adjust-time"):
-                sess=self._auth(req,"admin"); sid=urllib.parse.unquote(path[len("/api/admin/students/"):-len("/adjust-time")]); minutes=int(f.get("minutes","0"))
+                sess=self._auth(req,"admin"); sid=urllib.parse.unquote(path[len("/api/admin/students/"):-len("/adjust-time")]);
+                try: minutes=int(f.get("minutes",""))
+                except (TypeError,ValueError): raise ClientError(400,"Số phút điều chỉnh phải là số nguyên.")
                 if minutes < -1440 or minutes > 1440: raise ClientError(400,"Số phút điều chỉnh không hợp lệ.")
                 with transaction():
                     settings=read_json("settings.json"); assignments=read_json("assignments.json"); item=assignments.get(sid)
@@ -1091,6 +1156,7 @@ class Handler(BaseHTTPRequestHandler):
                 data=file["data"]
                 if len(data)>MAX_REQUEST_SIZE: raise ClientError(413,"File vượt giới hạn 50 MiB.")
                 try: record=accept_submission(sess["user_id"],file["filename"],data,client_ip(req))
+                except SubmissionStorageError as e: raise ClientError(500,str(e))
                 except ValueError as e: raise ClientError(400,str(e))
                 zip_state=zip_submission_eligibility(sess["user_id"])
                 _notify_student(sess["user_id"],"student_exam_changed"); _notify_monitoring()

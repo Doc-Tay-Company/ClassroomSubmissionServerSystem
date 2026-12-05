@@ -1,10 +1,12 @@
 from __future__ import annotations
 import io
+import copy
+import os
 import re
 import zipfile
 import uuid
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from datetime import datetime, timezone
 from .config import UPLOAD_DIR, MAX_REQUEST_SIZE, MAX_ZIP_ENTRIES, MAX_UNCOMPRESSED_SIZE
 from .storage import read_json, write_json, utc_now, audit, transaction
@@ -93,6 +95,83 @@ def validate_zip(data: bytes) -> tuple[bool, str]:
         return False, f"Không thể đọc ZIP: {exc}"
 
 _WINDOWS_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+class SubmissionStorageError(OSError):
+    """A ZIP payload or its metadata could not be stored reliably."""
+
+
+def normalized_exam_folder_name(value: object) -> str:
+    """Return a deterministic Windows-safe, readable exam directory name."""
+    text = unicodedata.normalize("NFC", str(value or ""))
+    invalid = '<>:"/\\|?*'
+    text = "".join("_" if char in invalid or unicodedata.category(char) == "Cc" else char for char in text)
+    text = text.strip().rstrip(" .")[:64].rstrip(" .")
+    if not text:
+        text = "Ky_thi"
+    if text.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
+        text = f"_{text}"
+    return text[:64].rstrip(" .") or "Ky_thi"
+
+
+def ensure_exam_submission_folder(exam_name: object, root: Path | None = None) -> Path:
+    """Create/reuse an exam-name directory and reject paths escaping the root."""
+    base = Path(root if root is not None else UPLOAD_DIR)
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        resolved_base = base.resolve(strict=True)
+        folder = base / normalized_exam_folder_name(exam_name)
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+            raise SubmissionStorageError("The exam submission folder cannot be a link.")
+        resolved_folder = folder.resolve(strict=True)
+    except SubmissionStorageError:
+        raise
+    except OSError as exc:
+        raise SubmissionStorageError(f"Could not create or resolve the exam submission folder: {exc}") from exc
+    try:
+        resolved_folder.relative_to(resolved_base)
+    except ValueError as exc:
+        raise SubmissionStorageError("The exam submission folder is outside the submission root.") from exc
+    if not resolved_folder.is_dir():
+        raise SubmissionStorageError("The exam submission path is not a directory.")
+    return resolved_folder
+
+
+def resolve_submission_path(record: dict, root: Path | None = None) -> Path:
+    """Resolve a stored metadata path, retaining root-level legacy records."""
+    base = Path(root if root is not None else UPLOAD_DIR).resolve()
+    filename = record.get("filename")
+    invalid_windows = '<>:"/\\|?*'
+    if not isinstance(filename, str) or not filename or Path(filename).name != filename or filename in {".", ".."} or "\\" in filename or any(char in invalid_windows or unicodedata.category(char) == "Cc" for char in filename) or filename.rstrip(" .") != filename:
+        raise ValueError("Invalid submission filename metadata.")
+    storage_path = record.get("storage_path")
+    if storage_path is None:
+        relative = PurePosixPath(filename)
+    else:
+        if not isinstance(storage_path, str) or "\\" in storage_path:
+            raise ValueError("Invalid submission storage path metadata.")
+        relative = PurePosixPath(storage_path)
+        if relative.is_absolute() or len(relative.parts) != 2 or any(part in {"", ".", ".."} or part.rstrip(" .") != part or any(char in invalid_windows or unicodedata.category(char) == "Cc" for char in part) or part.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES for part in relative.parts):
+            raise ValueError("Invalid submission storage path metadata.")
+        if relative.name != filename:
+            raise ValueError("Submission storage path does not match its filename.")
+    target = (base.joinpath(*relative.parts)).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise ValueError("Submission path is outside the submission root.") from exc
+    return target
+
+
+def _record_is_persisted(student_id: str, record: dict) -> bool:
+    records = read_json("submissions.json")
+    return any(
+        item.get("filename") == record.get("filename")
+        and item.get("release_id") == record.get("release_id")
+        and item.get("sha256") == record.get("sha256")
+        for item in records.get(student_id, [])
+    )
 
 def _safe_filename_part(value: object, fallback: str, limit: int) -> str:
     text = unicodedata.normalize("NFKD", str(value or ""))
@@ -186,39 +265,104 @@ def _accept_submission_locked(student_id: str, original_name: str, data: bytes, 
     attempt_number = len(existing) + 1
     student = read_json("students.json").get(student_id, {})
     exam_name = _exam_title_for_release(assignment.get("release_id"))
+    try:
+        exam_folder = ensure_exam_submission_folder(exam_name)
+    except OSError as exc:
+        raise SubmissionStorageError(f"Could not prepare the exam submission folder: {exc}") from exc
     for _ in range(5):
         saved_name = _submission_filename(
             student_id, student.get("full_name", "Student"), exam_name,
             attempt_number, extension,
         )
-        destination = UPLOAD_DIR / saved_name
+        destination = exam_folder / saved_name
+        created = False
         try:
-            with destination.open("xb") as f:
+            f = destination.open("xb")
+            created = True
+            with f:
                 f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
             break
         except FileExistsError:
             continue
+        except OSError as exc:
+            if created:
+                try:
+                    destination.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise SubmissionStorageError(f"Could not write the ZIP submission: {exc}") from exc
     else:
         raise ValueError("Could not allocate a unique submission filename.")
-    record = {"filename": saved_name, "original_filename": Path(original_name).name[:150], "size_bytes": len(data), "submitted_at": utc_now(), "ip": ip, "sha256": __import__("hashlib").sha256(data).hexdigest(), "status": "received", "release_id": assignment.get("release_id")}
+    record = {"filename": saved_name, "storage_path": f"{exam_folder.name}/{saved_name}", "original_filename": Path(original_name).name[:150], "size_bytes": len(data), "submitted_at": utc_now(), "ip": ip, "sha256": __import__("hashlib").sha256(data).hexdigest(), "status": "received", "release_id": assignment.get("release_id")}
+    original_records = copy.deepcopy(records)
     if settings.get("overwrite_previous") and existing:
-        # Replace the previous payload in this release but retain metadata and attempt count.
-        old_file = UPLOAD_DIR / existing[-1].get("filename", "")
-        try:
-            if old_file.is_file() and old_file.parent == UPLOAD_DIR:
-                old_file.unlink()
-        except OSError:
-            pass
+        # Keep the last successful payload until the replacement metadata commits.
         for previous in existing:
             previous["payload_retained"] = False
     record["payload_retained"] = True
     all_records.append(record)
     records[student_id] = all_records
-    write_json("submissions.json", records)
+    try:
+        write_json("submissions.json", records)
+    except Exception as exc:
+        try:
+            metadata_committed = _record_is_persisted(student_id, record)
+            if not metadata_committed:
+                destination.unlink(missing_ok=True)
+        except Exception:
+            # An uncertain persistence result must retain a possibly referenced payload.
+            metadata_committed = None
+        if metadata_committed is not True:
+            raise SubmissionStorageError(f"Could not save ZIP submission metadata: {exc}") from exc
+    original_assignments = copy.deepcopy(assignments)
     assignment["status"] = "submitted"
     assignments[student_id] = assignment
-    write_json("assignments.json", assignments)
-    audit("submission.accepted", student_id, ip, {"filename": saved_name, "size_bytes": len(data), "sha256": record["sha256"], "attempt": len(existing) + 1, "release_id": assignment.get("release_id")})
+    try:
+        write_json("assignments.json", assignments)
+    except Exception as exc:
+        try:
+            assignment_committed = read_json("assignments.json") == assignments
+        except Exception:
+            assignment_committed = None
+        if assignment_committed is True:
+            # Atomic replacement may have completed before the write raised.
+            pass
+        else:
+            assignments_restored = False
+            submissions_restored = False
+            try:
+                write_json("assignments.json", original_assignments)
+                assignments_restored = True
+            except Exception:
+                pass
+            try:
+                write_json("submissions.json", original_records)
+                submissions_restored = True
+            except Exception:
+                pass
+            if assignments_restored and submissions_restored:
+                try:
+                    if not _record_is_persisted(student_id, record):
+                        destination.unlink(missing_ok=True)
+                except Exception:
+                    # Do not delete a payload if the rollback outcome is uncertain.
+                    pass
+            raise SubmissionStorageError(f"Could not save the accepted submission state: {exc}") from exc
+    if settings.get("overwrite_previous") and existing:
+        try:
+            old_file = resolve_submission_path(existing[-1])
+            if old_file != destination and old_file.is_file():
+                old_file.unlink()
+        except (OSError, ValueError):
+            # Metadata remains accurate; an undeleted old payload is only an orphan.
+            pass
+    try:
+        audit("submission.accepted", student_id, ip, {"filename": saved_name, "size_bytes": len(data), "sha256": record["sha256"], "attempt": len(existing) + 1, "release_id": assignment.get("release_id")})
+    except OSError as exc:
+        # The payload and authoritative JSON records are already committed.
+        print(f"WARNING: ZIP submission was saved but its audit record could not be written: {exc}")
     return record
 
 

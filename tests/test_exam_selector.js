@@ -9,6 +9,7 @@ class Element {
     this.tagName = String(tag).toUpperCase();
     this.attrs = attrs;
     this.children = children.filter((child) => child !== null && child !== undefined && child !== false);
+    this.children.forEach((child) => { if (child instanceof Element) child.parentElement = this; });
     this.listeners = attrs.on || {};
     this.dataset = {};
     this.className = attrs.class || '';
@@ -22,7 +23,7 @@ class Element {
     this.classList = { add() {}, remove() {}, contains: () => false };
   }
   append(...items) { this.children.push(...items.filter((item) => item != null)); }
-  replaceChildren(...items) { this.children = items.map((item) => item instanceof Element ? item : String(item)); }
+  replaceChildren(...items) { this.children = items.map((item) => item instanceof Element ? item : String(item)); this.children.forEach((child) => { if (child instanceof Element) child.parentElement = this; }); }
   addEventListener(type, fn) { this.listeners[type] = fn; }
   async dispatch(type) {
     const handler = this.listeners[type];
@@ -35,6 +36,7 @@ class Element {
       if (!(element instanceof Element)) return false;
       if (selector === '[data-guard]') return Boolean(element.dataset.guard);
       if (selector.startsWith('.')) return element.className.split(/\s+/).includes(selector.slice(1));
+      if (selector === 'input' || selector === 'strong') return element.tagName === selector.toUpperCase();
       const dataField = selector.match(/^\[data-field="([^"]+)"\]$/);
       if (dataField) return element.dataset.field === dataField[1];
       const radio = selector.match(/^input\[name="([^"]+)"\]\[value="([^"]*)"\]$/);
@@ -53,6 +55,7 @@ class Element {
     return result;
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  closest(selector) { let current = this; while (current) { if (selector === 'label' && current.tagName === 'LABEL') return current; current = current.parentElement; } return null; }
   findAll(predicate) {
     const result = [];
     const visit = (node) => {
@@ -98,11 +101,12 @@ async function openEditor(existing = null, options = {}) {
   root.dataset.examId = existing ? existing.id : '';
   const calls = [];
   const toasts = [];
+  const scheduledTimers = [];
   let created = existing;
   const request = async (url, requestOptions = {}) => {
     calls.push({ url, options: requestOptions });
     if (!requestOptions.method) {
-      if (url === '/api/admin/accounts') return { students: [{ student_id: 'student1', full_name: 'Student One' }] };
+      if (url === '/api/admin/accounts') return { students: options.accounts || [{ student_id: 'student1', full_name: 'Student One' }] };
       if (url === '/api/admin/exams') return { exams: [] };
       if (url === '/api/admin/questions') return { questions: [] };
       if (url === '/api/admin/papers') return { papers: options.papers || [] };
@@ -135,13 +139,16 @@ async function openEditor(existing = null, options = {}) {
   const location = { search: existing ? `?section=exam&id=${existing.id}${options.editMode ? '&mode=edit' : ''}` : '?section=exam', href: '' };
   const context = {
     window, document, location, URLSearchParams, history: { replaceState() {} },
-    setTimeout: () => 1, clearTimeout() {}, console, Set, Map, Date, Number, String, Boolean, Math, Promise,
+    setTimeout: options.captureTimers ? ((fn, ms) => { const timer = { id: scheduledTimers.length + 1, fn, ms, canceled: false }; scheduledTimers.push(timer); return timer.id; }) : (() => 1),
+    clearTimeout: options.captureTimers ? ((id) => { const timer = scheduledTimers.find((item) => item.id === id); if (timer) timer.canceled = true; }) : (() => {}),
+    console, Set, Map, Date, Number, String, Boolean, Math, Promise,
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/exams.js'), 'utf8'), context);
   await new Promise((resolve) => setImmediate(resolve));
   return {
     root, calls, toasts, get saved() { return created; },
+    scheduledTimers,
     radio(value) { return root.querySelector(`input[name="exam-item-type"][value="${value}"]`); },
     select: async (value) => { const radio = root.querySelector(`input[name="exam-item-type"][value="${value}"]`); assert(radio, `missing radio ${value}`); radio.checked = true; await radio.dispatch('change'); },
     async fillBasics() {
@@ -193,7 +200,40 @@ async function testExamListFilters() {
   console.log('PASS Exam list filters and shared labeled controls');
 }
 
+async function testDeselectAllParticipants() {
+  const accounts = [
+    { student_id: 'student1', full_name: 'Student One' },
+    { student_id: 'student2', full_name: 'Student Two' },
+    { student_id: 'student3', full_name: 'Student Three' },
+  ];
+  const existing = examRecord([], { config: config({ participants: accounts.map((row) => row.student_id) }) });
+  const editor = await openEditor(existing, { accounts, editMode: true, captureTimers: true });
+  const search = editor.root.findAll((node) => node.tagName === 'INPUT' && node.type === 'search')[0];
+  search.value = 'Student Two'; await search.dispatch('input');
+  const visibleDeselect = editor.root.querySelectorAll('button').find((button) => button.textContent.includes('Bỏ chọn kết quả'));
+  assert(visibleDeselect, 'visible-only deselect control remains available');
+  await visibleDeselect.dispatch('click');
+  assert(editor.panelText().includes('2 sinh viên'), 'visible-only deselect preserves selected students hidden by the filter');
+
+  const clearAll = editor.root.querySelectorAll('button').find((button) => button.textContent === 'Bỏ chọn tất cả');
+  assert(clearAll, 'clear-all control is clearly labeled');
+  await clearAll.dispatch('click');
+  assert(editor.panelText().includes('0 sinh viên'), 'clear all updates the selected count immediately');
+  search.value = ''; await search.dispatch('input');
+  assert(editor.root.findAll((node) => node.className.includes('student-option')).every((row) => !row.children[0].checked),
+    'clear all also unchecks students hidden by the prior search filter');
+  assert.strictEqual(editor.calls.filter((call) => call.options.method).length, 0, 'clear all does not immediately persist or distribute the roster');
+  assert.strictEqual(editor.scheduledTimers.filter((timer) => timer.ms === 1500 && !timer.canceled).length, 1,
+    'clear all replaces the pending participant autosave with one debounced save');
+  await editor.scheduledTimers.at(-1).fn();
+  const updates = editor.calls.filter((call) => call.options.method && call.url.endsWith('/update'));
+  assert.strictEqual(updates.length, 1, 'the debounced participant change makes one draft update');
+  assert.deepStrictEqual(JSON.parse(updates[0].options.body).config.participants, [], 'saved draft contains the cleared participant set');
+  console.log('PASS Exam participant clear-all and draft autosave');
+}
+
 async function main() {
+  await testDeselectAllParticipants();
   const empty = await openEditor();
   assert(!empty.panelText().includes('null'), 'new Exam render does not display null for the absent warning above configuration');
   assert(empty.radio('code') && empty.radio('zip') && empty.radio(''), 'selector remains visible in empty state');

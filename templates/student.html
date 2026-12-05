@@ -9,6 +9,14 @@
   <section class="panel bg-white rounded-2xl border p-6 mb-5" id="student-panel" {% if assignment and assignment.code_exam_id and assignment.started_at and assignment.status == 'in_progress' and settings.exam_state == 'started' %}inert{% endif %} data-exam-state="{{ settings.exam_state or 'idle' }}" data-published="{% for item in published_exams %}{{ item.id }}{% if not loop.last %},{% endif %}{% endfor %}" data-home-view="{{ 'true' if home_view else 'false' }}" data-assigned="{{ '1' if assignment else '0' }}" data-assignment-release="{{ assignment.release_id if assignment and assignment.release_id else '' }}" data-zip-exam="{{ 'true' if assignment and assignment.exam_file else 'false' }}" data-assignment-status="{{ assignment.status if assignment else '' }}" data-assignment-started-at="{{ assignment.started_at if assignment and assignment.started_at else '' }}">
     <div id="student-notifications" class="hidden"></div><div class="panel-heading"><div><h2><i class="fa fa-file-text-o"></i> {{ 'Màn hình chính' if home_view else 'Bài thi của bạn' }}</h2><p class="muted">{{ 'Trạng thái bài thi và các thao tác sau khi hoàn thành.' if home_view else 'Đề thi chỉ được mở sau khi bạn nhấn bắt đầu làm bài.' }}</p></div></div>
     {% if home_view %}
+      {% set home_assignment = assignment %}
+      {% if not assignment or completion is not defined or completion.finalized or settings.exam_state not in ['distributed', 'started'] %}
+        {% set home_assignment = none %}
+      {% elif assignment.release_id and assignment.release_id != settings.exam_release_id %}
+        {% set home_assignment = none %}
+      {% elif assignment.status not in ['assigned', 'in_progress'] and not (zip_submission and zip_submission.eligible) %}
+        {% set home_assignment = none %}
+      {% endif %}
       {% if completion is defined and completion.finalized %}
         <div class="notice" role="status">
           {% if assignment.code_exam_id or assignment.status == 'submitted' %}Chúc mừng! Bạn đã hoàn thành bài thi.{% else %}Bài thi đã kết thúc. Máy chủ chỉ lưu các file đã được tải lên trước hạn.{% endif %}
@@ -16,19 +24,19 @@
           {% if completion.result_available %}<a class="btn btn-primary" href="/student/results?exam_id={{ completion.exam_id|urlencode }}">Xem kết quả chi tiết</a>{% endif %}
         </div>
       {% endif %}
-      {% if assignment %}
+      {% if home_assignment %}
       <article class="student-exam-card">
         <h3>{{ current_exam.title if current_exam else 'Bài thi của bạn' }}</h3>
-        {% if assignment.exam_file and zip_submission and zip_submission.eligible %}
+        {% if home_assignment.exam_file and zip_submission and zip_submission.eligible %}
         <p>Đã nhận {{ zip_submission.count }}/{{ zip_submission.limit }} bài ZIP. Bạn còn {{ zip_submission.limit - zip_submission.count }} lượt nộp và có thể tiếp tục trước thời hạn.</p>
         <a class="btn btn-primary ui-action" href="/"><i class="fa fa-pencil"></i> Tiếp tục làm bài</a>
-        {% elif assignment.status in ('submitted', 'ended', 'expired') %}
-          <span class="status-pill status-blue">{{ {'submitted':'Đã nộp','ended':'Đã kết thúc','expired':'Hết giờ'}[assignment.status] }}</span>
-          {% if assignment.submitted_at %}<p class="muted">Đã nộp lúc {{ assignment.submitted_at }}</p>{% endif %}
+        {% elif home_assignment.status in ('submitted', 'ended', 'expired') %}
+          <span class="status-pill status-blue">{{ {'submitted':'Đã nộp','ended':'Đã kết thúc','expired':'Hết giờ'}[home_assignment.status] }}</span>
+          {% if home_assignment.submitted_at %}<p class="muted">Đã nộp lúc {{ home_assignment.submitted_at }}</p>{% endif %}
           <a class="btn btn-secondary" href="/">Xem lại bài thi</a>
         {% elif settings.exam_state == 'started' %}
           <span class="status-pill status-blue">Đang diễn ra</span>
-          <a class="btn btn-primary" href="/">{{ 'Tiếp tục làm bài' if assignment.started_at else 'Vào làm bài' }}</a>
+          <a class="btn btn-primary" href="/">{{ 'Tiếp tục làm bài' if home_assignment.started_at else 'Vào làm bài' }}</a>
         {% else %}
           <span class="status-pill status-blue">{{ 'Đã kết thúc' if settings.exam_state == 'ended' else 'Chưa bắt đầu' }}</span>
         {% endif %}

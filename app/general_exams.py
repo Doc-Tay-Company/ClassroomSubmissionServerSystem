@@ -41,6 +41,7 @@ from .exams import (
 from .security import hash_password
 from .papers import PaperError, resolve_paper_reference
 from .storage import audit, read_json, transaction, utc_now, write_json
+from .submissions import ensure_exam_submission_folder, SubmissionStorageError
 
 STATUSES = ("draft", "distributed", "started", "ended")
 TAGS = ("", "midterm", "final")
@@ -1564,6 +1565,11 @@ def start_exam(exam_id: str, actor: str, ip: str, *, now: datetime | None = None
             raise ExamError("Chưa đến Scheduled Start; chưa thể bắt đầu kỳ thi.", 409)
         if now >= scheduled_end:
             raise ExamError("Scheduled End đã đến; kỳ thi không thể bắt đầu.", 409)
+        if _item(exam, "zip"):
+            try:
+                ensure_exam_submission_folder(exam.get("title"))
+            except SubmissionStorageError as exc:
+                raise ExamError(f"Could not prepare the exam submission folder: {exc}", 500) from exc
         official_started_at = now.isoformat(timespec="seconds")
         duration_minutes = int(release.get("duration_minutes") or exam["config"]["duration_minutes"])
         release.update({

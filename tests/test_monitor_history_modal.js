@@ -32,6 +32,8 @@ const window = {
   cssEscape: (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]),
   cssToast() {},
   setInterval() {},
+  clearInterval() {},
+  addEventListener() {},
   confirm() { return false; },
   prompt() { return null; },
   cssRequest: async (url) => {

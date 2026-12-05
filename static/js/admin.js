@@ -16,6 +16,8 @@
 
   let monitorRows = [];
   let monitorServerAt = Date.now();
+  let monitorReceivedAt = window.performance?.now ? window.performance.now() : Date.now();
+  let monitorCountdownTimer = null;
   let monitorLoadInFlight = false;
   let monitorOverride = null;
   const monitorHistory = new Map();
@@ -89,7 +91,9 @@
       const data = monitorOverride || await window.cssRequest("/api/admin/monitor");
       monitorOverride = null;
       monitorRows = data.students || [];
-      monitorServerAt = Date.parse(data.occurred_at) || Date.now();
+      const serverTimestamp = Date.parse(data.occurred_at);
+      monitorReceivedAt = window.performance?.now ? window.performance.now() : Date.now();
+      monitorServerAt = Number.isFinite(serverTimestamp) ? serverTimestamp : Date.now();
       await updateMonitorExamLink();
       await syncMonitorHistory(monitorRows);
       if ($("stat-total")) $("stat-total").textContent = monitorRows.length;
@@ -105,6 +109,35 @@
     fetch: () => window.cssRequest("/api/admin/monitor"),
     apply: async (data) => { monitorOverride = data; await loadMonitor(true); },
   });
+  const monitorClockNow = () => monitorServerAt + Math.max(0,
+    (window.performance?.now ? window.performance.now() : Date.now()) - monitorReceivedAt);
+  function monitorRemainingSeconds(row) {
+    const deadline = Date.parse(row.ends_at || "");
+    if (Number.isFinite(deadline)) return Math.max(0, Math.ceil((deadline - monitorClockNow()) / 1000));
+    const snapshotRemaining = Number(row.remaining_seconds);
+    if (!Number.isFinite(snapshotRemaining)) return 0;
+    return Math.max(0, Math.ceil(snapshotRemaining - (monitorClockNow() - monitorServerAt) / 1000));
+  }
+  function updateMonitorCountdowns() {
+    const body = $("monitor-body");
+    if (!body) return;
+    const rowsByStudent = new Map(monitorRows.map((row) => [String(row.student_id), row]));
+    body.querySelectorAll("[data-monitor-remaining]").forEach((cell) => {
+      const row = rowsByStudent.get(cell.dataset.monitorRemaining);
+      if (!row || row.attempt_state !== "active") return;
+      const seconds = monitorRemainingSeconds(row);
+      cell.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    });
+  }
+  function stopMonitorCountdown() {
+    if (monitorCountdownTimer === null) return;
+    window.clearInterval(monitorCountdownTimer);
+    monitorCountdownTimer = null;
+  }
+  if ($("monitor-body") && monitorCountdownTimer === null) {
+    monitorCountdownTimer = window.setInterval(updateMonitorCountdowns, 1000);
+    window.addEventListener("pagehide", stopMonitorCountdown, { once: true });
+  }
   function renderParticipants() { // data to display in select participant in exam
     const box = $("participant-list");
     if (!box) return;
@@ -124,12 +157,13 @@
       const historyPanel = row.latest_event_seq && attemptKey(row)
         ? `<details class="monitor-event-history" data-monitor-history="${escape(attemptKey(row))}"><summary>Xem chi tiết</summary></details>`
         : "";
+      const remainingSeconds = row.attempt_state === "active" ? monitorRemainingSeconds(row) : 0;
       const remaining = row.attempt_state === "active"
-        ? `${Math.floor(row.remaining_seconds / 60)}:${String(row.remaining_seconds % 60).padStart(2, "0")}`
+        ? `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, "0")}`
         : ({ not_started: "Ch\u01b0a b\u1eaft \u0111\u1ea7u", no_show: "Kh\u00f4ng d\u1ef1 thi", awaiting_completion: "00:00", completed: "\u0110\u00e3 ho\u00e0n th\u00e0nh", unassigned: "\u2014" }[row.attempt_state] || "\u2014");
       const loginRemaining = Number(row.login_attempts_remaining ?? 3);
       const loginHint = row.login_locked ? '<div class="cell-sub">Đã khóa đăng nhập</div>' : loginRemaining < 3 ? `<div class="cell-sub">Còn ${loginRemaining}/3 lượt đăng nhập</div>` : "";
-      return `<tr class="${alerts ? "row-warning" : ""}"><td><div class="cell-main">${escape(row.student_id)}</div><div class="cell-sub">${escape(row.full_name)}</div></td><td class="code-text">${escape(row.ip || "—")}</td><td>${row.logged_in ? '<span class="status-pill status-green">Đang đăng nhập</span>' : '<span class="status-pill status-gray">Ngoại tuyến / chưa đăng nhập</span>'}<div class="cell-sub">${escape(row.last_seen || "")}</div>${loginHint}</td><td>${escape(row.exam_file || "—")}</td><td>${remaining}</td><td>${row.submission_count || 0} lần</td><td><div class="user-agent">${escape(row.user_agent || "—")}</div></td><td>${alerts || '<span class="muted">Bình thường</span>'}<div>${historyPanel}</div></td><td><button class="btn btn-secondary btn-small" data-force="${escape(row.student_id)}">Ép nộp</button> <button class="btn btn-secondary btn-small" data-adjust="${escape(row.student_id)}">Điều chỉnh giờ</button></td></tr>`;
+      return `<tr class="${alerts ? "row-warning" : ""}"><td><div class="cell-main">${escape(row.student_id)}</div><div class="cell-sub">${escape(row.full_name)}</div></td><td class="code-text">${escape(row.ip || "—")}</td><td>${row.logged_in ? '<span class="status-pill status-green">Đang đăng nhập</span>' : '<span class="status-pill status-gray">Ngoại tuyến / chưa đăng nhập</span>'}<div class="cell-sub">${escape(row.last_seen || "")}</div>${loginHint}</td><td>${escape(row.exam_file || "—")}</td><td${row.attempt_state === "active" ? ` data-monitor-remaining="${escape(row.student_id)}"` : ""}>${remaining}</td><td>${row.submission_count || 0} lần</td><td><div class="user-agent">${escape(row.user_agent || "—")}</div></td><td>${alerts || '<span class="muted">Bình thường</span>'}<div>${historyPanel}</div></td><td><button class="btn btn-secondary btn-small" data-force="${escape(row.student_id)}">Ép nộp</button> <button class="btn btn-secondary btn-small" data-adjust="${escape(row.student_id)}">Điều chỉnh giờ</button></td></tr>`;
     }).join("") || '<tr><td colspan="9" class="empty-cell">Không có dữ liệu.</td></tr>';
     renderHistoryDialog();
   }
@@ -376,9 +410,117 @@
     const force = event.target.closest("[data-force]"); const adjust = event.target.closest("[data-adjust]");
     try {
       if (force && window.confirm(`Ép ${force.dataset.force} nộp bài ngay?`)) await window.cssRequest(`/api/admin/students/${encodeURIComponent(force.dataset.force)}/force-submit`, { method: "POST" });
-      if (adjust) { const minutes = window.prompt("Nhập số phút cộng/trừ:", "-5"); if (minutes !== null) { const form = new FormData(); form.set("minutes", minutes); await window.cssRequest(`/api/admin/students/${encodeURIComponent(adjust.dataset.adjust)}/adjust-time`, { method: "POST", body: form }); } }
-      if (force || adjust) { await loadMonitor(); window.cssToast("Đã cập nhật.", "success"); }
+      if (force) { await loadMonitor(); window.cssToast("Đã cập nhật.", "success"); }
+      if (adjust) {
+        const entered = window.prompt("Nhập số phút cộng/trừ (số nguyên, tối đa 1440):", "5");
+        if (entered === null) return;
+        const rawMinutes = String(entered).trim();
+        if (!/^[+-]?\d+$/.test(rawMinutes) || Math.abs(Number(rawMinutes)) > 1440) {
+          window.cssToast("Số phút phải là số nguyên trong khoảng -1440 đến 1440.", "error");
+          return;
+        }
+        const form = new FormData(); form.set("minutes", rawMinutes);
+        const result = await window.cssRequest(`/api/admin/students/${encodeURIComponent(adjust.dataset.adjust)}/adjust-time`, { method: "POST", body: form });
+        if (result.changed) {
+          const applied = Number(result.applied_minutes);
+          window.cssToast(`Đã điều chỉnh ${applied > 0 ? "+" : ""}${applied} phút.`, "success");
+        } else {
+          window.cssToast("Hạn giờ không đổi; có thể Student đã chạm Scheduled End.", "error");
+        }
+        try { await loadMonitor(); } catch (refreshError) { toastError(refreshError); }
+      }
     } catch (error) { toastError(error); }
+  });
+  const bulkTimeAdjustDialog = $("bulk-time-adjust-modal");
+  const bulkTimeAdjustForm = $("bulk-time-adjust-form");
+  const bulkFeedback = $("bulk-time-adjust-feedback");
+  const bulkError = $("bulk-time-adjust-error");
+  const bulkSubmit = $("bulk-time-adjust-submit");
+  let bulkRequestPending = false;
+  const clearBulkError = () => {
+    if (!bulkError) return;
+    bulkError.textContent = "";
+    bulkError.hidden = true;
+  };
+  const updateBulkSubmitLabel = () => {
+    if (!bulkTimeAdjustForm || !bulkSubmit) return;
+    const amount = Number(bulkTimeAdjustForm.elements.minutes.value);
+    const direction = bulkTimeAdjustForm.elements.direction.value;
+    const safeAmount = Number.isInteger(amount) && amount > 0 ? amount : "…";
+    bulkSubmit.textContent = `${direction === "decrease" ? "Giảm" : "Tăng"} ${safeAmount} phút`;
+  };
+  $("bulk-time-adjust-open")?.addEventListener("click", () => {
+    clearBulkError();
+    if (bulkFeedback) { bulkFeedback.textContent = ""; bulkFeedback.dataset.tone = ""; }
+    bulkTimeAdjustDialog?.showModal();
+    bulkTimeAdjustForm?.elements.minutes.focus();
+  });
+  bulkTimeAdjustDialog?.addEventListener("click", (event) => {
+    if (event.target.closest?.("[data-bulk-time-adjust-close]") && !bulkRequestPending) bulkTimeAdjustDialog.close();
+  });
+  bulkTimeAdjustDialog?.addEventListener("cancel", (event) => {
+    if (bulkRequestPending) event.preventDefault();
+  });
+  bulkTimeAdjustForm?.elements.minutes.addEventListener("input", updateBulkSubmitLabel);
+  bulkTimeAdjustForm?.elements.direction.forEach((control) => control.addEventListener("change", updateBulkSubmitLabel));
+  bulkTimeAdjustForm?.addEventListener("input", clearBulkError);
+  bulkTimeAdjustForm?.addEventListener("change", clearBulkError);
+  updateBulkSubmitLabel();
+  bulkTimeAdjustForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!bulkSubmit || bulkRequestPending) return;
+    const direction = bulkTimeAdjustForm.elements.direction.value;
+    const amount = Number(bulkTimeAdjustForm.elements.minutes.value);
+    if (!Number.isInteger(amount) || amount < 1 || amount > 1440) {
+      if (bulkError) {
+        bulkError.textContent = "Nhập số phút nguyên từ 1 đến 1440.";
+        bulkError.hidden = false;
+      }
+      bulkTimeAdjustForm.elements.minutes.focus();
+      return;
+    }
+    const signedMinutes = direction === "decrease" ? -amount : amount;
+    const payload = new FormData(); payload.set("minutes", String(signedMinutes));
+    bulkRequestPending = true;
+    bulkSubmit.disabled = true;
+    bulkTimeAdjustDialog?.querySelectorAll("[data-bulk-time-adjust-close]").forEach((button) => { button.disabled = true; });
+    clearBulkError();
+    try {
+      const result = await window.cssRequest("/api/admin/monitor/adjust-time", { method: "POST", body: payload });
+      const applied = Number(result.applied_count) || 0;
+      const skipped = Number(result.skipped_count) || 0;
+      const unchanged = Number(result.unchanged_count) || 0;
+      const cappedCount = Array.isArray(result.applied)
+        ? result.applied.filter((item) => Number(item.applied_minutes) !== Number(result.requested_minutes)).length
+        : 0;
+      let message;
+      let tone;
+      if (!applied) {
+        message = "Không có sinh viên đủ điều kiện để điều chỉnh thời gian.";
+        tone = "error";
+      } else {
+        const partial = skipped > 0 || unchanged > 0 || cappedCount > 0;
+        const summary = `Đã điều chỉnh thời gian cho ${applied} sinh viên${partial ? " đủ điều kiện" : ""}.`;
+        const details = [];
+        if (cappedCount) details.push(`${cappedCount} bị giới hạn bởi giờ kết thúc`);
+        if (skipped) details.push(`bỏ qua ${skipped}`);
+        if (unchanged) details.push(`không đổi ${unchanged}`);
+        message = summary + (details.length ? ` ${details.join(" · ")}.` : "");
+        tone = "success";
+      }
+      bulkTimeAdjustDialog?.close();
+      if (bulkFeedback) { bulkFeedback.textContent = message; bulkFeedback.dataset.tone = tone; }
+      try { await loadMonitor(); } catch (refreshError) { toastError(refreshError); }
+    } catch (error) {
+      if (bulkError) {
+        bulkError.textContent = error.message || "Không thể điều chỉnh thời gian. Hãy kiểm tra thông tin và thử lại.";
+        bulkError.hidden = false;
+      }
+    } finally {
+      bulkRequestPending = false;
+      bulkSubmit.disabled = false;
+      bulkTimeAdjustDialog?.querySelectorAll("[data-bulk-time-adjust-close]").forEach((button) => { button.disabled = false; });
+    }
   });
   const historyDialog = $("monitor-history-modal");
   historyDialog?.addEventListener("close", () => {

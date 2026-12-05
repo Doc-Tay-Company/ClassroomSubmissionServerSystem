@@ -161,6 +161,17 @@ class CodeApiTests(unittest.TestCase):
         parsed = json.loads(raw.decode("utf-8")) if raw and parse_json else raw
         return status, parsed
 
+    def install_bulk_adjust_release(self, assignments, submissions=None, *, release_id="bulk-release", status="started", scheduled_end=None):
+        cutoff = scheduled_end or (datetime.now(timezone.utc) + timedelta(minutes=60))
+        cutoff_text = cutoff.isoformat(timespec="seconds")
+        storage.write_json("settings.json", {**storage.read_json("settings.json"), "exam_state": "started",
+            "exam_released": True, "exam_release_id": release_id, "submission_policy": "configurable", "max_submissions": 2})
+        storage.write_json("exams.json", {"bulk-exam": {"id": "bulk-exam", "status": status,
+            "release": {"release_id": release_id, "scheduled_end_at": cutoff_text, "duration_minutes": 60}}})
+        storage.write_json("assignments.json", assignments)
+        storage.write_json("submissions.json", submissions or {})
+        return cutoff
+
     def create_general_code_exam(self, *, duration=60, participants=None, title="Timing test exam"):
         participants = participants or ["student1"]
         students = storage.read_json("students.json")
@@ -312,6 +323,96 @@ class CodeApiTests(unittest.TestCase):
         status, state = self.request("GET", "/api/student/status", cookie=self.timing_student_cookies["student1"])
         self.assertEqual(status, 200, state)
         self.assertFalse(state["active_exam_attempt"])
+
+    def test_bulk_time_adjustment_mixes_code_zip_caps_and_skips_ineligible_attempts(self):
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+        cutoff = now + timedelta(minutes=60)
+        cutoff = cutoff.replace(microsecond=0)
+        cutoff = self.install_bulk_adjust_release({
+            "code-active": {"release_id": "bulk-release", "status": "in_progress", "started_at": started,
+                            "ends_at": (now + timedelta(minutes=5)).isoformat(timespec="seconds"), "code_exam_id": "code-1"},
+            "zip-active": {"release_id": "bulk-release", "status": "submitted", "started_at": started,
+                           "ends_at": (now + timedelta(minutes=55)).isoformat(timespec="seconds"), "exam_file": "exam.zip"},
+            "already-capped": {"release_id": "bulk-release", "status": "in_progress", "started_at": started,
+                               "ends_at": cutoff.isoformat(timespec="seconds"), "code_exam_id": "code-2"},
+            "not-started": {"release_id": "bulk-release", "status": "assigned", "started_at": None, "ends_at": None, "exam_file": "exam.zip"},
+            "expired": {"release_id": "bulk-release", "status": "in_progress", "started_at": started,
+                        "ends_at": (now - timedelta(seconds=1)).isoformat(timespec="seconds"), "code_exam_id": "code-3"},
+            "finalized": {"release_id": "bulk-release", "status": "in_progress", "started_at": started,
+                          "ends_at": (now + timedelta(minutes=20)).isoformat(timespec="seconds"), "finalized_at": started, "code_exam_id": "code-4"},
+            "quota-exhausted": {"release_id": "bulk-release", "status": "submitted", "started_at": started,
+                                "ends_at": (now + timedelta(minutes=20)).isoformat(timespec="seconds"), "exam_file": "exam.zip"},
+        }, {"zip-active": [{"release_id": "bulk-release"}], "quota-exhausted": [
+            {"release_id": "bulk-release"}, {"release_id": "bulk-release"}]}, scheduled_end=cutoff)
+        body = urllib.parse.urlencode({"minutes": "10"}).encode()
+        from unittest.mock import patch
+        with patch.object(main, "_notify_student") as notify_student, patch.object(main, "_notify_monitoring") as notify_monitoring:
+            status, result = self.request("POST", "/api/admin/monitor/adjust-time", cookie=self.admin_cookie,
+                raw_body=body, content_type="application/x-www-form-urlencoded")
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["applied_count"], result["unchanged_count"], result["skipped_count"]), (2, 1, 4))
+        self.assertEqual({item["student_id"] for item in result["applied"]}, {"code-active", "zip-active"})
+        self.assertEqual({item["reason"] for item in result["skipped"]}, {"not_started", "expired", "finalized", "zip_quota_exhausted"})
+        saved = storage.read_json("assignments.json")
+        self.assertEqual(saved["code-active"]["ends_at"], (now + timedelta(minutes=15)).isoformat(timespec="seconds"))
+        self.assertEqual(saved["zip-active"]["ends_at"], cutoff.isoformat(timespec="seconds"), "ZIP extension is capped at Scheduled End")
+        self.assertEqual(saved["already-capped"]["ends_at"], cutoff.isoformat(timespec="seconds"))
+        self.assertEqual(notify_student.call_count, 2)
+        notify_monitoring.assert_called_once_with()
+
+    def test_bulk_negative_adjustment_skips_attempts_that_would_expire(self):
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+        assignments = {
+            "would-expire": {"release_id": "bulk-release", "status": "in_progress", "started_at": started,
+                             "ends_at": (now + timedelta(minutes=2)).isoformat(timespec="seconds"), "code_exam_id": "code-1"},
+            "zip-reducible": {"release_id": "bulk-release", "status": "submitted", "started_at": started,
+                              "ends_at": (now + timedelta(minutes=20)).isoformat(timespec="seconds"), "exam_file": "exam.zip"},
+        }
+        original_expiring_end = assignments["would-expire"]["ends_at"]
+        self.install_bulk_adjust_release(assignments, {"zip-reducible": [{"release_id": "bulk-release"}]})
+        body = urllib.parse.urlencode({"minutes": "-5"}).encode()
+        status, result = self.request("POST", "/api/admin/monitor/adjust-time", cookie=self.admin_cookie,
+            raw_body=body, content_type="application/x-www-form-urlencoded")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["applied_count"], 1)
+        self.assertEqual(result["skipped"], [{"student_id": "would-expire", "reason": "adjustment_would_expire_attempt"}])
+        self.assertEqual(storage.read_json("assignments.json")["would-expire"]["ends_at"], original_expiring_end)
+
+    def test_bulk_adjustment_requires_admin_and_an_active_release(self):
+        body = urllib.parse.urlencode({"minutes": "5"}).encode()
+        status, _ = self.request("POST", "/api/admin/monitor/adjust-time", raw_body=body,
+            content_type="application/x-www-form-urlencoded")
+        self.assertEqual(status, 401)
+        status, _ = self.request("POST", "/api/admin/monitor/adjust-time", cookie=self.admin_cookie,
+            raw_body=body, content_type="application/x-www-form-urlencoded")
+        self.assertEqual(status, 409)
+        self.install_bulk_adjust_release({}, status="ended")
+        status, _ = self.request("POST", "/api/admin/monitor/adjust-time", cookie=self.admin_cookie,
+            raw_body=body, content_type="application/x-www-form-urlencoded")
+        self.assertEqual(status, 409)
+
+    def test_bulk_adjustment_is_serialized_and_zero_minutes_is_a_noop(self):
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(minutes=2)).isoformat(timespec="seconds")
+        initial_end = (now + timedelta(minutes=20)).isoformat(timespec="seconds")
+        self.install_bulk_adjust_release({"code-active": {"release_id": "bulk-release", "status": "in_progress",
+            "started_at": started, "ends_at": initial_end, "code_exam_id": "code-1"}})
+        body = urllib.parse.urlencode({"minutes": "0"}).encode()
+        status, noop = self.request("POST", "/api/admin/monitor/adjust-time", cookie=self.admin_cookie,
+            raw_body=body, content_type="application/x-www-form-urlencoded")
+        self.assertEqual(status, 200, noop)
+        self.assertEqual((noop["applied_count"], noop["unchanged_count"], noop["skipped_count"]), (0, 1, 0))
+        from concurrent.futures import ThreadPoolExecutor
+        def increase():
+            return self.request("POST", "/api/admin/monitor/adjust-time", cookie=self.admin_cookie,
+                raw_body=urllib.parse.urlencode({"minutes": "5"}).encode(), content_type="application/x-www-form-urlencoded")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: increase(), range(2)))
+        self.assertTrue(all(status == 200 for status, _ in results), results)
+        final_end = datetime.fromisoformat(storage.read_json("assignments.json")["code-active"]["ends_at"])
+        self.assertEqual(final_end, datetime.fromisoformat(initial_end) + timedelta(minutes=10))
 
     def test_never_started_students_are_not_finalized_or_given_results(self):
         self.create_published_question("echo-question")
@@ -1091,8 +1192,10 @@ class CodeApiTests(unittest.TestCase):
         self.assertNotIn('secret-input', html)
         status, home = self.request('GET', '/?view=home', cookie=self.student_cookie, parse_json=False)
         self.assertEqual(status, 200)
-        self.assertIn('Chúc mừng! Bạn đã hoàn thành bài thi.', home.decode('utf-8'))
-        self.assertIn('Xem kết quả chi tiết', home.decode('utf-8'))
+        home_html = home.decode('utf-8')
+        self.assertNotIn('<article class="student-exam-card">', home_html)
+        self.assertIn('student/results?exam_id=', home_html)
+        self.assertIn('Xem kết quả chi tiết', home_html)
         other = new_session('student-2', 'student', '127.0.0.1', 'test')
         storage.update_json('students.json', lambda students: students.update({'student-2': {'active': True}}))
         self.assertEqual(self.request('GET', path, cookie=other, parse_json=False)[0], 404)
@@ -1193,7 +1296,10 @@ class CodeApiTests(unittest.TestCase):
 
         status, home = self.request("GET", "/?view=home", cookie=self.student_cookie, parse_json=False)
         self.assertEqual(status, 200)
-        self.assertIn("Code exam", home.decode("utf-8"))
+        ended_home = home.decode("utf-8")
+        self.assertNotIn("Code exam", ended_home)
+        self.assertNotIn('<article class="student-exam-card">', ended_home)
+        self.assertIn("Hiện tại bạn chưa có bài thi đang làm.", ended_home)
 
         self.create_published_question("second-question")
         created = self.create_draft_code_exam(["second-question"], title="Second code exam", pretest_cooldown_seconds=0)
@@ -1205,6 +1311,51 @@ class CodeApiTests(unittest.TestCase):
         self.assertIn("Second code exam", page)
         self.assertIn("Vào làm bài", page)
         self.assertNotIn("Hiện tại bạn chưa có bài thi đang làm.", page)
+
+    def test_home_prefers_new_distributed_release_over_ended_assignment(self):
+        self.create_started_code_exam()
+        status, ended = self.request("POST", "/api/admin/end-exam", cookie=self.admin_cookie, raw_body=b"")
+        self.assertEqual(status, 200, ended)
+        old_assignment = storage.read_json("assignments.json")["student-1"]
+        self.assertEqual(old_assignment["status"], "ended")
+
+        now = datetime.now(timezone.utc)
+        exams = storage.read_json("exams.json")
+        exams["future-release-exam"] = {
+            "id": "future-release-exam",
+            "title": "Upcoming distributed exam",
+            "tag": "",
+            "status": "distributed",
+            "deleted_at": None,
+            "config": {"participants": ["student-1"]},
+            "release": {
+                "release_id": "future-release",
+                "scheduled_start_at": (now - timedelta(minutes=1)).isoformat(timespec="seconds"),
+                "scheduled_end_at": (now + timedelta(hours=2)).isoformat(timespec="seconds"),
+                "duration_minutes": 60,
+                "applied": False,
+            },
+        }
+        storage.write_json("exams.json", exams)
+        settings = storage.read_json("settings.json")
+        settings.update({"exam_state": "distributed", "exam_released": False, "exam_release_id": "future-release"})
+        storage.write_json("settings.json", settings)
+
+        status, home = self.request("GET", "/?view=home", cookie=self.student_cookie, parse_json=False)
+        self.assertEqual(status, 200)
+        page = home.decode("utf-8")
+        self.assertIn("Upcoming distributed exam", page)
+        self.assertNotIn("Code exam", page)
+        self.assertEqual(page.count('<article class="student-exam-card">'), 1)
+        self.assertNotIn('href="/">V?o l?m b?i', page)
+        self.assertEqual(storage.read_json("assignments.json")["student-1"], old_assignment)
+
+    def test_home_without_assignment_shows_empty_state(self):
+        status, home = self.request("GET", "/?view=home", cookie=self.student_cookie, parse_json=False)
+        self.assertEqual(status, 200)
+        page = home.decode("utf-8")
+        self.assertIn("Hiện tại bạn chưa có bài thi đang làm.", page)
+        self.assertNotIn('<article class="student-exam-card">', page)
 
     def _file_exam_assignment(self, **overrides):
         storage.write_json("submissions.json", {})
@@ -1230,12 +1381,12 @@ class CodeApiTests(unittest.TestCase):
             archive.writestr("answer.txt", payload)
         return output.getvalue()
 
-    def _upload_zip(self, payload=b"answer"):
+    def _upload_zip(self, payload=b"answer", *, cookie=True):
         boundary = "css-file-exam-boundary"
         body = (f"--{boundary}\r\n"
                 'Content-Disposition: form-data; name="file"; filename="answer.zip"\r\n'
                 "Content-Type: application/zip\r\n\r\n").encode() + self._valid_zip(payload) + f"\r\n--{boundary}--\r\n".encode()
-        return self.request("POST", "/api/student/submit", cookie=self.student_cookie,
+        return self.request("POST", "/api/student/submit", cookie=self.student_cookie if cookie is True else cookie,
                             raw_body=body, content_type=f"multipart/form-data; boundary={boundary}")
 
     def test_configurable_zip_uploads_remain_allowed_for_active_attempt(self):
@@ -1247,7 +1398,7 @@ class CodeApiTests(unittest.TestCase):
                 self.assertEqual(first_status, 200, first)
                 self.assertTrue(first["zip_submission"]["eligible"])
                 self.assertEqual((first["zip_submission"]["count"], first["zip_submission"]["limit"]), (1, 2))
-                self.assertTrue((upload_dir / first["submission"]["filename"]).is_file())
+                self.assertTrue((upload_dir / first["submission"]["storage_path"]).is_file())
                 second_status, second = self._upload_zip(b"second")
                 self.assertEqual(second_status, 200, second)
                 self.assertFalse(second["zip_submission"]["eligible"])
@@ -1256,7 +1407,7 @@ class CodeApiTests(unittest.TestCase):
                 self.assertEqual(len(records), 2)
                 self.assertFalse(records[0]["payload_retained"])
                 self.assertTrue(records[1]["payload_retained"])
-                self.assertEqual(len(list(upload_dir.iterdir())), 1)
+                self.assertEqual(sum(1 for item in upload_dir.rglob("*") if item.is_file()), 1)
 
     def test_zip_once_submission_exhausts_attempt_without_another_upload(self):
         self._file_exam_assignment()
@@ -1333,7 +1484,7 @@ class CodeApiTests(unittest.TestCase):
                 with patch("app.submissions.UPLOAD_DIR", upload_dir):
                     status, uploaded = self._upload_zip(b"accepted")
                     self.assertEqual(status, 200, uploaded)
-                    accepted = upload_dir / uploaded["submission"]["filename"]
+                    accepted = upload_dir / uploaded["submission"]["storage_path"]
                     self.assertTrue(accepted.is_file())
                     status, forced = self.request("POST", "/api/admin/students/student-1/force-submit", cookie=self.admin_cookie)
                     self.assertEqual(status, 200, forced)
@@ -1382,7 +1533,7 @@ class CodeApiTests(unittest.TestCase):
             records = storage.read_json("submissions.json").get("student-1", [])
             if upload_status == 200:
                 self.assertEqual(len(records), 1)
-                retained = Path(upload_root) / upload_result["submission"]["filename"]
+                retained = Path(upload_root) / upload_result["submission"]["storage_path"]
                 self.assertTrue(retained.is_file())
             else:
                 self.assertEqual(upload_status, 400, upload_result)
@@ -1418,7 +1569,7 @@ class CodeApiTests(unittest.TestCase):
             with patch("app.submissions.UPLOAD_DIR", upload_dir):
                 status, result = self._upload_zip(b"original")
                 self.assertEqual(status, 200, result)
-                original = upload_dir / result["submission"]["filename"]
+                original = upload_dir / result["submission"]["storage_path"]
                 self.assertEqual(original.read_bytes(), self._valid_zip(b"original"))
                 assignments = storage.read_json("assignments.json")
                 assignments["student-1"].update({"status": "submitted", "forced_submit": True,
@@ -1429,7 +1580,7 @@ class CodeApiTests(unittest.TestCase):
                 self.assertTrue(original.is_file())
                 self.assertEqual(original.read_bytes(), self._valid_zip(b"original"))
                 self.assertEqual(len(storage.read_json("submissions.json")["student-1"]), 1)
-                self.assertEqual(len(list(upload_dir.iterdir())), 1)
+                self.assertEqual(sum(1 for item in upload_dir.rglob("*") if item.is_file()), 1)
 
     def test_adjust_time_requires_a_current_unexpired_active_attempt(self):
         assignment = self._file_exam_assignment()
@@ -2077,11 +2228,13 @@ class CodeApiTests(unittest.TestCase):
                 self.assertEqual(status, 200, result)
                 record = result["submission"]
                 filename = record["filename"]
-                self.assertEqual(filename, next(iter(upload_dir.iterdir())).name)
+                stored_payload = upload_dir / record["storage_path"]
+                self.assertEqual(stored_payload.name, filename)
+                self.assertEqual(stored_payload.parent.name, "Java_ Cu\u1ed1i k\u1ef3_")
                 self.assertLessEqual(len(filename), 180)
                 self.assertRegex(filename, r"^student-1_Nguyen_Van_A_Java_Cuoi_ky_L01_[0-9a-f]{6}\.zip$")
                 self.assertFalse(any(char in filename for char in '<>:"/\\|?*'))
-                saved_payload = (upload_dir / filename).read_bytes()
+                saved_payload = (upload_dir / record["storage_path"]).read_bytes()
                 with zipfile.ZipFile(io.BytesIO(saved_payload)) as archive:
                     self.assertEqual(archive.read("answer.txt"), b"filename test")
 
@@ -2110,7 +2263,8 @@ class CodeApiTests(unittest.TestCase):
         self._file_exam_assignment()
         with tempfile.TemporaryDirectory(prefix="css-zip-name-collision-") as upload_root:
             upload_dir = Path(upload_root)
-            collision = upload_dir / "student-1_Student_Khong_xac_dinh_L01_abcdef.zip"
+            collision = upload_dir / "Khong_xac_dinh" / "student-1_Student_Khong_xac_dinh_L01_abcdef.zip"
+            collision.parent.mkdir(parents=True)
             collision.write_bytes(b"do not overwrite")
             with patch("app.submissions.UPLOAD_DIR", upload_dir), patch(
                 "app.submissions.uuid.uuid4", side_effect=[Mock(hex="abcdef"), Mock(hex="123456")]
@@ -2119,7 +2273,7 @@ class CodeApiTests(unittest.TestCase):
             self.assertEqual(status, 200, result)
             self.assertTrue(result["submission"]["filename"].endswith("_123456.zip"))
             self.assertEqual(collision.read_bytes(), b"do not overwrite")
-            self.assertEqual((upload_dir / result["submission"]["filename"]).read_bytes(), self._valid_zip(b"new submission"))
+            self.assertEqual((upload_dir / result["submission"]["storage_path"]).read_bytes(), self._valid_zip(b"new submission"))
 
     def test_readable_zip_filenames_and_attempt_numbers_follow_overwrite_policy(self):
         for overwrite in (False, True):
@@ -2149,6 +2303,277 @@ class CodeApiTests(unittest.TestCase):
                     displayed = {row["filename"]: row["attempt"] for row in listing["submissions"]}
                     self.assertEqual(displayed[first["submission"]["filename"]], 1)
                     self.assertEqual(displayed[second["submission"]["filename"]], 2)
+
+
+    def test_exam_folder_normalization_preserves_vietnamese_and_reuses_collisions(self):
+        from app.submissions import normalized_exam_folder_name, ensure_exam_submission_folder
+        with tempfile.TemporaryDirectory(prefix="css-exam-folders-") as root:
+            self.assertEqual(normalized_exam_folder_name("Ki\u1ec3m tra: Java?"), "Ki\u1ec3m tra_ Java_")
+            self.assertEqual(normalized_exam_folder_name("CON"), "_CON")
+            self.assertEqual(normalized_exam_folder_name("...   "), "Ky_thi")
+            self.assertLessEqual(len(normalized_exam_folder_name("x" * 1000)), 64)
+            first = ensure_exam_submission_folder("A:B", Path(root))
+            marker = first / "keep.txt"
+            marker.write_text("keep", encoding="utf-8")
+            second = ensure_exam_submission_folder("A?B", Path(root))
+            self.assertEqual(first, second)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+            self.assertEqual(len(list(Path(root).iterdir())), 1)
+
+    def _install_started_zip_exam_for_folder_test(self, title="Ki\u1ec3m tra: Java?"):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        storage.write_json("students.json", {"student-1": {"active": True, "full_name": "Student One"}})
+        storage.write_json("exams.json", {"zip-exam": {
+            "id": "zip-exam", "title": title, "status": "distributed",
+            "config": {"duration_minutes": 60, "submission_policy": "configurable", "max_submissions": 2,
+                       "overwrite_previous": True, "accepted_submission_extensions": [".zip"],
+                       "password_enabled": False, "password_hash": None, "participants": ["student-1"]},
+            "items": [{"item_id": "zip-item", "type": "zip", "distribution_mode": "selected",
+                       "distribution_config": {"exam_files": ["exam.zip"]}}],
+            "release": {"release_id": "folder-test-release", "released_at": now.isoformat(), "scheduled_start_at": (now-timedelta(minutes=2)).isoformat(),
+                        "scheduled_end_at": (now+timedelta(hours=2)).isoformat(), "duration_minutes": 60,
+                        "applied": False, "assignments": {"student-1": "exam.zip"}, "student_started_at": {}}
+        }})
+        storage.write_json("assignments.json", {})
+        storage.write_json("settings.json", {**storage.read_json("settings.json"), "exam_state": "distributed",
+                          "exam_released": False, "exam_release_id": "folder-test-release"})
+
+    def test_teacher_start_creates_and_reuses_exam_named_folder(self):
+        self._install_started_zip_exam_for_folder_test()
+        with tempfile.TemporaryDirectory(prefix="css-start-folder-") as root:
+            upload_root = Path(root)
+            expected = upload_root / "Ki\u1ec3m tra_ Java_"
+            expected.mkdir()
+            marker = expected / "existing.zip"
+            marker.write_bytes(b"keep")
+            with patch("app.submissions.UPLOAD_DIR", upload_root), patch("app.general_exams.list_exam_files", return_value=[{"name": "exam.zip"}]):
+                status, response = self.request("POST", "/api/admin/exam-records/zip-exam/start", cookie=self.admin_cookie)
+            self.assertEqual(status, 200, response)
+            self.assertTrue(expected.is_dir())
+            self.assertEqual(marker.read_bytes(), b"keep")
+            second_status, _ = self.request("POST", "/api/admin/exam-records/zip-exam/start", cookie=self.admin_cookie)
+            self.assertEqual(second_status, 409)
+            self.assertEqual([item.name for item in upload_root.iterdir()], [expected.name])
+
+    def test_teacher_start_student_start_and_upload_recreate_missing_exam_folder(self):
+        self._install_started_zip_exam_for_folder_test()
+        with tempfile.TemporaryDirectory(prefix="css-start-upload-flow-") as root:
+            upload_root = Path(root)
+            expected = upload_root / "Ki\u1ec3m tra_ Java_"
+            with patch("app.submissions.UPLOAD_DIR", upload_root), patch("app.main.UPLOAD_DIR", upload_root), \
+                 patch("app.general_exams.list_exam_files", return_value=[{"name": "exam.zip"}]):
+                status, started_exam = self.request("POST", "/api/admin/exam-records/zip-exam/start", cookie=self.admin_cookie)
+                self.assertEqual(status, 200, started_exam)
+                self.assertTrue(expected.is_dir())
+                status, student_started = self.request("POST", "/api/student/start", cookie=self.student_cookie, raw_body=b"")
+                self.assertEqual(status, 200, student_started)
+                expected.rmdir()  # model an externally missing, still-eligible exam folder
+                status, submitted = self._upload_zip(b"recreated after start")
+                self.assertEqual(status, 200, submitted)
+                stored = upload_root / submitted["submission"]["storage_path"]
+                self.assertTrue(expected.is_dir())
+                self.assertEqual(stored.read_bytes(), self._valid_zip(b"recreated after start"))
+
+    def test_nested_zip_upload_download_legacy_path_and_exam_rename(self):
+        self._file_exam_assignment()
+        storage.write_json("exams.json", {"exam-1": {"id": "exam-1", "title": "Ki\u1ec3m tra: Java?",
+                              "release": {"release_id": "file-release"}}})
+        with tempfile.TemporaryDirectory(prefix="css-nested-zip-") as root:
+            upload_root = Path(root)
+            with patch("app.submissions.UPLOAD_DIR", upload_root), patch("app.main.UPLOAD_DIR", upload_root):
+                status, result = self._upload_zip(b"stored bytes")
+                self.assertEqual(status, 200, result)
+                record = result["submission"]
+                stored = upload_root / record["storage_path"]
+                self.assertEqual(record["storage_path"], f"Ki\u1ec3m tra_ Java_/{record['filename']}")
+                self.assertEqual(stored.read_bytes(), self._valid_zip(b"stored bytes"))
+                exams = storage.read_json("exams.json")
+                exams["exam-1"]["title"] = "Renamed exam"
+                storage.write_json("exams.json", exams)
+                storage.initialize()
+                status, downloaded = self.request("GET", f"/admin/submissions/student-1/{urllib.parse.quote(record['filename'], safe='')}",
+                                                  cookie=self.admin_cookie, parse_json=False)
+                self.assertEqual((status, downloaded), (200, self._valid_zip(b"stored bytes")))
+
+                legacy = upload_root / "legacy.zip"
+                legacy.write_bytes(b"old root payload")
+                records = storage.read_json("submissions.json")
+                records["student-1"].append({"filename": "legacy.zip", "release_id": "old-release", "payload_retained": True})
+                storage.write_json("submissions.json", records)
+                status, old_download = self.request("GET", "/admin/submissions/student-1/legacy.zip", cookie=self.admin_cookie, parse_json=False)
+                self.assertEqual((status, old_download), (200, b"old root payload"))
+
+    def test_failed_submission_metadata_write_preserves_old_payload_and_quota(self):
+        self._file_exam_assignment()
+        with tempfile.TemporaryDirectory(prefix="css-metadata-failure-") as root:
+            upload_root = Path(root)
+            with patch("app.submissions.UPLOAD_DIR", upload_root):
+                first_status, first = self._upload_zip(b"first valid")
+                self.assertEqual(first_status, 200, first)
+                first_path = upload_root / first["submission"]["storage_path"]
+                first_bytes = first_path.read_bytes()
+                original_write = __import__("app.submissions", fromlist=["write_json"]).write_json
+                def failing_write(name, value):
+                    if name == "submissions.json":
+                        raise OSError("simulated metadata write failure")
+                    return original_write(name, value)
+                with patch("app.submissions.write_json", side_effect=failing_write):
+                    failed_status, _ = self._upload_zip(b"replacement")
+                self.assertEqual(failed_status, 500)
+                self.assertTrue(first_path.is_file())
+                self.assertEqual(first_path.read_bytes(), first_bytes)
+                self.assertEqual(len(storage.read_json("submissions.json")["student-1"]), 1)
+                self.assertEqual(sum(1 for item in upload_root.rglob("*") if item.is_file()), 1)
+
+    def test_metadata_write_that_raises_after_atomic_commit_returns_saved_submission(self):
+        self._file_exam_assignment()
+        with tempfile.TemporaryDirectory(prefix="css-postcommit-error-") as root:
+            upload_root = Path(root)
+            original_write = __import__("app.submissions", fromlist=["write_json"]).write_json
+            def commit_then_raise(name, value):
+                original_write(name, value)
+                if name == "submissions.json":
+                    raise OSError("simulated post-commit error")
+            with patch("app.submissions.UPLOAD_DIR", upload_root), patch("app.submissions.write_json", side_effect=commit_then_raise):
+                status, result = self._upload_zip(b"committed")
+            self.assertEqual(status, 200, result)
+            record = storage.read_json("submissions.json")["student-1"][0]
+            self.assertEqual(record["filename"], result["submission"]["filename"])
+            payload = (upload_root / record["storage_path"]).read_bytes()
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                self.assertEqual(archive.read("answer.txt"), b"committed")
+            self.assertEqual(storage.read_json("assignments.json")["student-1"]["status"], "submitted")
+
+    def test_assignment_state_write_failure_rolls_back_submission_metadata_and_payload(self):
+        self._file_exam_assignment()
+        with tempfile.TemporaryDirectory(prefix="css-assignment-write-failure-") as root:
+            upload_root = Path(root)
+            original_write = __import__("app.submissions", fromlist=["write_json"]).write_json
+            failed = {"once": False}
+            def fail_once(name, value):
+                if name == "assignments.json" and not failed["once"]:
+                    failed["once"] = True
+                    raise OSError("simulated assignment write failure")
+                return original_write(name, value)
+            with patch("app.submissions.UPLOAD_DIR", upload_root), patch("app.submissions.write_json", side_effect=fail_once):
+                status, _ = self._upload_zip(b"will rollback")
+            self.assertEqual(status, 500)
+            self.assertEqual(storage.read_json("submissions.json").get("student-1", []), [])
+            self.assertEqual(storage.read_json("assignments.json")["student-1"]["status"], "in_progress")
+            self.assertEqual(sum(1 for item in upload_root.rglob("*") if item.is_file()), 0)
+
+    def test_two_releases_with_same_exam_name_share_folder_but_keep_release_metadata(self):
+        self._file_exam_assignment()
+        storage.write_json("exams.json", {
+            "exam-1": {"id": "exam-1", "title": "Same Name", "release": {"release_id": "file-release"}},
+            "exam-2": {"id": "exam-2", "title": "Same Name", "release": {"release_id": "release-two"}},
+        })
+        settings = storage.read_json("settings.json")
+        settings["overwrite_previous"] = False
+        storage.write_json("settings.json", settings)
+        with tempfile.TemporaryDirectory(prefix="css-same-exam-name-") as root:
+            upload_root = Path(root)
+            with patch("app.submissions.UPLOAD_DIR", upload_root):
+                first_status, first = self._upload_zip(b"release one")
+                self.assertEqual(first_status, 200, first)
+                assignments = storage.read_json("assignments.json")
+                assignments["student-1"].update({"release_id": "release-two", "status": "in_progress",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "ends_at": (datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()})
+                storage.write_json("assignments.json", assignments)
+                settings = storage.read_json("settings.json")
+                settings["exam_release_id"] = "release-two"
+                storage.write_json("settings.json", settings)
+                second_status, second = self._upload_zip(b"release two")
+                self.assertEqual(second_status, 200, second)
+                records = storage.read_json("submissions.json")["student-1"]
+                self.assertEqual([record["release_id"] for record in records], ["file-release", "release-two"])
+                self.assertEqual(records[0]["storage_path"].split("/", 1)[0], records[1]["storage_path"].split("/", 1)[0])
+                self.assertEqual((upload_root / records[0]["storage_path"]).read_bytes(), self._valid_zip(b"release one"))
+                self.assertEqual((upload_root / records[1]["storage_path"]).read_bytes(), self._valid_zip(b"release two"))
+
+    def test_zip_write_failure_preserves_previous_payload_and_does_not_consume_quota(self):
+        self._file_exam_assignment()
+        with tempfile.TemporaryDirectory(prefix="css-zip-write-failure-") as root:
+            upload_root = Path(root)
+            with patch("app.submissions.UPLOAD_DIR", upload_root):
+                status, first = self._upload_zip(b"previous")
+                self.assertEqual(status, 200, first)
+                previous_path = upload_root / first["submission"]["storage_path"]
+                with patch("app.submissions.ensure_exam_submission_folder", return_value=upload_root / "missing"):
+                    failed_status, _ = self._upload_zip(b"cannot write")
+                self.assertEqual(failed_status, 500)
+                self.assertTrue(previous_path.is_file())
+                self.assertEqual(len(storage.read_json("submissions.json")["student-1"]), 1)
+
+    def test_two_simultaneous_zip_uploads_keep_distinct_payloads_and_records(self):
+        self._file_exam_assignment()
+        settings = storage.read_json("settings.json")
+        settings["overwrite_previous"] = False
+        storage.write_json("settings.json", settings)
+        with tempfile.TemporaryDirectory(prefix="css-concurrent-zip-") as root:
+            upload_root = Path(root)
+            barrier = threading.Barrier(2)
+            def submit(payload):
+                barrier.wait(timeout=5)
+                return self._upload_zip(payload)
+            with patch("app.submissions.UPLOAD_DIR", upload_root):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(submit, b"parallel one"), pool.submit(submit, b"parallel two")]
+                    results = [future.result(timeout=10) for future in futures]
+            self.assertEqual([result[0] for result in results], [200, 200])
+            records = storage.read_json("submissions.json")["student-1"]
+            self.assertEqual(len(records), 2)
+            self.assertEqual({record["release_id"] for record in records}, {"file-release"})
+            self.assertEqual(len({record["filename"] for record in records}), 2)
+            payloads = {(upload_root / record["storage_path"]).read_bytes() for record in records}
+            self.assertEqual(payloads, {self._valid_zip(b"parallel one"), self._valid_zip(b"parallel two")})
+
+    def test_teacher_start_folder_failure_does_not_start_or_apply_release(self):
+        self._install_started_zip_exam_for_folder_test()
+        from app.submissions import SubmissionStorageError
+        assignments_before = storage.read_json("assignments.json")
+        with patch("app.general_exams.ensure_exam_submission_folder", side_effect=SubmissionStorageError("denied")):
+            status, result = self.request("POST", "/api/admin/exam-records/zip-exam/start", cookie=self.admin_cookie)
+        self.assertEqual(status, 500, result)
+        self.assertEqual(storage.read_json("exams.json")["zip-exam"]["status"], "distributed")
+        self.assertEqual(storage.read_json("settings.json")["exam_state"], "distributed")
+        self.assertEqual(storage.read_json("assignments.json"), assignments_before)
+
+    def test_download_rejects_symlink_escape(self):
+        from app import main
+        with tempfile.TemporaryDirectory(prefix="css-link-root-") as root, tempfile.TemporaryDirectory(prefix="css-link-outside-") as outside:
+            upload_root = Path(root)
+            outside_root = Path(outside)
+            (outside_root / "secret.zip").write_bytes(b"outside")
+            try:
+                (upload_root / "linked").symlink_to(outside_root, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"Symlink creation is unavailable in this Windows environment: {exc}")
+            storage.write_json("submissions.json", {"student-1": [{"filename": "secret.zip", "release_id": "r1",
+                "payload_retained": True, "storage_path": "linked/secret.zip"}]})
+            with patch.object(main, "UPLOAD_DIR", upload_root):
+                status, _ = self.request("GET", "/admin/submissions/student-1/secret.zip", cookie=self.admin_cookie, parse_json=False)
+            self.assertEqual(status, 404)
+
+    def test_download_rejects_traversal_metadata_and_expired_upload_creates_no_folder(self):
+        self._file_exam_assignment()
+        with tempfile.TemporaryDirectory(prefix="css-path-safety-") as root:
+            upload_root = Path(root)
+            storage.write_json("submissions.json", {"student-1": [{"filename": "bad.zip", "release_id": "file-release",
+                               "payload_retained": True, "storage_path": "../outside/bad.zip"}]})
+            with patch("app.main.UPLOAD_DIR", upload_root), patch("app.submissions.UPLOAD_DIR", upload_root):
+                status, _ = self.request("GET", "/admin/submissions/student-1/bad.zip", cookie=self.admin_cookie, parse_json=False)
+                self.assertEqual(status, 404)
+                status, _ = self._upload_zip(b"unauthorized", cookie=None)
+                self.assertEqual(status, 401)
+                self.assertEqual(list(upload_root.iterdir()), [])
+                assignments = storage.read_json("assignments.json")
+                assignments["student-1"]["ends_at"] = (datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
+                storage.write_json("assignments.json", assignments)
+                status, _ = self._upload_zip(b"late")
+                self.assertEqual(status, 400)
+                self.assertEqual(list(upload_root.iterdir()), [])
 
 if __name__ == "__main__":
     unittest.main()

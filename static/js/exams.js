@@ -574,6 +574,11 @@
         refreshCount();
         scheduleAutosave();
       };
+      const clearAll = () => {
+        form.participants.clear();
+        refreshList();
+        scheduleAutosave();
+      };
       refreshList();
       return h("section", { class: "exam-form-section" },
         h("h3", {}, h("i", { class: "fa fa-user-check" }), " Đối tượng được vào thi ", count),
@@ -585,7 +590,8 @@
             list,
             h("div", { class: "form-actions" },
               h("button", { type: "button", class: "btn btn-ghost btn-small", on: { click: () => setVisible(true) } }, "Chọn tất cả kết quả"),
-              h("button", { type: "button", class: "btn btn-ghost btn-small", on: { click: () => setVisible(false) } }, "Bỏ chọn kết quả"))),
+              h("button", { type: "button", class: "btn btn-ghost btn-small", on: { click: () => setVisible(false) } }, "Bỏ chọn kết quả"),
+              h("button", { type: "button", class: "btn btn-ghost btn-small", on: { click: clearAll } }, "Bỏ chọn tất cả"))),
           h("div", { class: "paste-block" }, paste,
             h("button", {
               type: "button", class: "btn btn-secondary btn-small",
